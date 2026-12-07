@@ -140,7 +140,10 @@ var passthroughProfileHeaders = []string{
 //
 //   - an Xray JSON config — a single object or an array of configs — keeps
 //     the provider's outbounds, gets the krot DNS block, and gets krot routing
-//     rules mapped onto the provider's own outbound tags;
+//     rules mapped onto the provider's own outbound tags. Providers emit an
+//     array as one config per host; a host config without a usable proxy
+//     outbound cannot route anything, so it is dropped from the array
+//     instead of failing every other host's config;
 //   - a plain or base64 link list is re-emitted with the
 //     happ://routing/onadd deeplink carrying the profile prepended, and the
 //     same deeplink is reported in the routing header;
@@ -326,11 +329,23 @@ func bakeDocuments(
 	logger *slog.Logger,
 ) ([]byte, string, []string, error) {
 	resolved, tags := "", []string(nil)
+	kept := docs.docs[:0]
+	var firstDropped error
 	for i, doc := range docs.docs {
 		tag, err := bakeDocument(doc, profile, proxyTagHint, replace, logger)
 		if err != nil {
+			var noProxy *noProxyOutboundError
+			if docs.asArray && errors.As(err, &noProxy) {
+				if firstDropped == nil {
+					firstDropped = fmt.Errorf("config %d: %w", i+1, err)
+				}
+				logger.Warn("rebuild: provider config has no usable proxy outbound, dropped",
+					"config", i+1, "outbound_tags", noProxy.tags)
+				continue
+			}
 			return nil, "", nil, fmt.Errorf("config %d: %w", i+1, err)
 		}
+		kept = append(kept, doc)
 		if resolved == "" {
 			resolved = tag
 			if outbounds, ok := doc[jsonOutbounds].([]any); ok {
@@ -338,6 +353,10 @@ func bakeDocuments(
 			}
 		}
 	}
+	if len(kept) == 0 {
+		return nil, "", nil, firstDropped
+	}
+	docs.docs = kept
 	if docs.asArray {
 		body, err := json.Marshal(docs.docs)
 		return body, resolved, tags, err
@@ -424,7 +443,18 @@ func resolveProxyTag(outbounds []any, hint string) (string, error) {
 		}
 		return tag, nil
 	}
-	return "", errors.New("no usable proxy outbound: " + availableTags(tags))
+	return "", &noProxyOutboundError{tags: tags}
+}
+
+// noProxyOutboundError reports a config whose outbounds carry no tunnel the
+// krot rules can target. The array path treats it as a host config that
+// cannot route anything and drops it; a lone config still fails closed.
+type noProxyOutboundError struct {
+	tags []string
+}
+
+func (e *noProxyOutboundError) Error() string {
+	return "no usable proxy outbound: " + availableTags(e.tags)
 }
 
 // directishTag reports whether a tag names direct/block/dns plumbing, which

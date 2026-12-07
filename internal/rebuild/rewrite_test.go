@@ -71,6 +71,17 @@ const testXrayConfig = `{
 // testLinks is the minimal provider link list the standard fixture serves.
 const testLinks = "vless://11111111-1111-1111-1111-111111111111@edge.example.com:443\nvmess://payload\n"
 
+// proxyLessConfig is the array element a provider emits for a host that
+// carries no tunnel outbound: the template's plumbing only.
+const proxyLessConfig = `{
+	"remarks": "host without a proxy",
+	"outbounds": [
+		{"tag": "direct", "protocol": "freedom"},
+		{"tag": "block", "protocol": "blackhole"},
+		{"tag": "dns-out", "protocol": "dns"}
+	]
+}`
+
 // fakeFetcher serves a canned upstream result and records the request it saw.
 type fakeFetcher struct {
 	req    up.Request
@@ -131,9 +142,9 @@ func runRewrite(t *testing.T, body string) up.Result {
 }
 
 // rewriteError runs the rewriter and fails the test when it succeeds.
-func rewriteError(t *testing.T, body, hint, adsMode, routeMode string) error {
+func rewriteError(t *testing.T, body, hint string) error {
 	t.Helper()
-	out, err := rewriteOnce(t, body, hint, adsMode, routeMode)
+	out, err := rewriteOnce(t, body, hint, "", "")
 	if err == nil {
 		t.Fatalf("Rewrite succeeded, rebuilt body:\n%s", out.Body)
 	}
@@ -398,6 +409,40 @@ func TestRewriteBakesConfigArray(t *testing.T) {
 	}
 }
 
+func TestRewriteDropsProxyLessArrayConfigs(t *testing.T) {
+	out := runRewrite(t, "["+proxyLessConfig+","+testXrayConfig+"]")
+	docs := decodeArray(t, out.Body)
+	if len(docs) != 1 {
+		t.Fatalf("rebuilt array has %d configs, want the 1 usable config", len(docs))
+	}
+	doc, ok := docs[0].(map[string]any)
+	if !ok {
+		t.Fatalf("surviving config is not an object: %T", docs[0])
+	}
+	if !ruleSends(routingRules(t, doc), jsonDomain, "geosite:youtube", "proxy") {
+		t.Errorf("surviving config not baked: %v", doc)
+	}
+}
+
+func TestRewriteFailsWhenNoArrayConfigHasProxy(t *testing.T) {
+	err := rewriteError(t, "["+proxyLessConfig+","+proxyLessConfig+"]", "")
+	if !strings.Contains(err.Error(), "no usable proxy outbound") {
+		t.Errorf("error = %v, want the proxy-outbound report", err)
+	}
+	if !strings.Contains(err.Error(), "config 1") {
+		t.Errorf("error = %v, want the first dropped config named", err)
+	}
+}
+
+func TestRewriteArrayWithMissingHintStillFails(t *testing.T) {
+	// A hint no config carries is an operator error, not a host config to
+	// drop: the array path keeps it fatal.
+	err := rewriteError(t, "["+testXrayConfig+","+testXrayConfig+"]", "ghost")
+	if !strings.Contains(err.Error(), `proxy outbound tag "ghost"`) {
+		t.Errorf("error = %v, want the hint mismatch", err)
+	}
+}
+
 func TestRewriteProxyTagSelection(t *testing.T) {
 	selectorConfig := `{
 		"outbounds": [
@@ -463,7 +508,7 @@ func TestRewriteUnresolvableProxyTag(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			err := rewriteError(t, tc.body, tc.hint, "", "")
+			err := rewriteError(t, tc.body, tc.hint)
 			for _, want := range tc.want {
 				if !strings.Contains(err.Error(), want) {
 					t.Errorf("error %q does not name %q", err, want)
@@ -659,7 +704,7 @@ func TestRewriteFailsClosed(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			err := rewriteError(t, tc.body, "", "", "")
+			err := rewriteError(t, tc.body, "")
 			if strings.Contains(err.Error(), "secret-token") {
 				t.Errorf("error leaks the upstream URL: %v", err)
 			}

@@ -30,6 +30,15 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   edge. An enabled-but-empty `wsIngress.className` is now refused by the
   template instead of rendering an Ingress no controller claims.
 
+### Fixed
+
+- The subscription re-builder no longer fails a whole provider config array
+  when one host config carries no usable proxy outbound: a provider emits one
+  config per host, and a host without a tunnel outbound produced a config with
+  only `direct`/`block`/`dns-out`, which used to 502 every other host. Such
+  configs are dropped with a warning, and the rebuild still fails closed when
+  no config in the array is usable.
+
 ## [0.5.0] - 2026-10-27
 
 ### Changed
