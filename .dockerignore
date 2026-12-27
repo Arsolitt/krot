@@ -14,6 +14,7 @@
 !internal/staticmerge/
 !internal/authentik/
 !internal/directory/
+!internal/geoip/
 !internal/zitadel/
 !internal/oidc/
 !internal/sub/

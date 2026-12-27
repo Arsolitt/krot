@@ -12,14 +12,10 @@ import (
 // encoded profile is appended verbatim after it.
 const happRoutingPrefix = "happ://routing/onadd/"
 
-// Geofile sources of the profile. These are Happ's own defaults (the
-// Loyalsoldier v2ray-rules-dat release assets), so a client that keeps its
-// bundled geosite.dat/geoip.dat in sync resolves every tag below; the control
-// plane never ships its own geofiles.
-const (
-	happGeositeURL = "https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/geosite.dat"
-	happGeoipURL   = "https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/geoip.dat"
-)
+// GeoIPPath serves Loyalsoldier's GeoIP database with RU replaced by IPverse IPv4 and IPv6 ranges.
+const GeoIPPath = "/geoip.dat"
+
+const happGeositeURL = "https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/geosite.dat"
 
 // happDirectSites are the RU geosite categories that bypass the tunnel. Order
 // is part of the artifact: it reproduces the client-side rule-set order
@@ -45,8 +41,6 @@ var happDirectSites = []string{
 // happDirectIPs are the direct destinations that are address-based: Russian
 // geoip plus the non-routable ranges a client must never tunnel. Order is part
 // of the artifact, as for happDirectSites.
-//
-// geoip:ru was verified present in the same release (260 geoip categories).
 var happDirectIPs = []string{
 	"geoip:ru",
 	"10.0.0.0/8",
@@ -151,9 +145,13 @@ type happRoutingProfile struct {
 
 // HappRoutingProfileJSON returns the routing profile as compact JSON: the
 // payload behind both the deeplink and the public profile endpoint.
-func HappRoutingProfileJSON(name string) ([]byte, error) {
+func HappRoutingProfileJSON(name, baseURL string) ([]byte, error) {
 	if strings.TrimSpace(name) == "" {
 		return nil, errors.New("happ routing profile: blank name, Happ would fall back to its built-in default profile")
+	}
+	baseURL = strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	if baseURL == "" {
+		return nil, errors.New("happ routing profile: blank base URL for GeoIP")
 	}
 
 	profile := happRoutingProfile{
@@ -171,14 +169,15 @@ func HappRoutingProfileJSON(name string) ([]byte, error) {
 		ProxySites:        happProxySites,
 		// Empty lists must marshal as [], not null: Happ treats null as
 		// "field absent" and would keep a stale list from a previous import.
-		ProxyIP:        []string{},
-		BlockSites:     []string{"geosite:category-ads-all"},
-		BlockIP:        []string{},
-		LastUpdated:    "",
-		DomainStrategy: "IPIfNonMatch",
+		ProxyIP:    []string{},
+		BlockSites: []string{"geosite:category-ads-all"},
+		BlockIP:    []string{},
+		// Invalidate the previous GeoIP file once at rollout, not on every subscription refresh.
+		LastUpdated:    "1798329600",
+		DomainStrategy: "IPOnDemand",
 		FakeDNS:        "false",
 		Geositeurl:     happGeositeURL,
-		Geoipurl:       happGeoipURL,
+		Geoipurl:       baseURL + GeoIPPath,
 	}
 
 	payload, err := json.Marshal(profile)
@@ -192,8 +191,8 @@ func HappRoutingProfileJSON(name string) ([]byte, error) {
 // the given profile name. The control plane hands the link to clients in the
 // subscription response header, which binds the profile to the subscription it
 // arrived with.
-func HappRoutingLink(name string) (string, error) {
-	payload, err := HappRoutingProfileJSON(name)
+func HappRoutingLink(name, baseURL string) (string, error) {
+	payload, err := HappRoutingProfileJSON(name, baseURL)
 	if err != nil {
 		return "", err
 	}

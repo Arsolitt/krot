@@ -36,7 +36,7 @@ const (
 const testProfileJSON = `{
 	"Name": "Krot VPN",
 	"GlobalProxy": "true",
-	"DomainStrategy": "IPIfNonMatch",
+	"DomainStrategy": "IPOnDemand",
 	"RemoteDNSType": "DoH",
 	"RemoteDNSDomain": "https://dns.google/dns-query",
 	"RemoteDNSIP": "8.8.8.8",
@@ -185,33 +185,35 @@ func routingRules(t *testing.T, doc map[string]any) []any {
 	return rules
 }
 
-// ruleSends reports whether some rule routes the given domain/ip value to the
-// outbound tag.
+// Xray ANDs different fields, so a domain or IP must match independently.
 func ruleSends(rules []any, field, value, tag string) bool {
-	for _, rule := range rules {
-		fields, ok := rule.(map[string]any)
-		if !ok || fields[jsonOutboundTag] != tag {
-			continue
-		}
-		values, _ := fields[field].([]any)
-		if slices.Contains(values, any(value)) {
-			return true
-		}
+	i := ruleIndex(rules, field, value)
+	if i < 0 {
+		return false
 	}
-	return false
+	fields, _ := rules[i].(map[string]any)
+	return fields[jsonOutboundTag] == tag && (fields[jsonDomain] == nil || fields[jsonIP] == nil)
 }
 
-// ruleIndex is the position of the first rule mentioning the domain value, or
-// -1.
-func ruleIndex(rules []any, value string) int {
+// ruleIndex returns the first rule mentioning the value in field, or -1.
+func ruleIndex(rules []any, field, value string) int {
 	for i, rule := range rules {
 		fields, _ := rule.(map[string]any)
-		domains, _ := fields[jsonDomain].([]any)
-		if slices.Contains(domains, any(value)) {
+		values, _ := fields[field].([]any)
+		if slices.Contains(values, any(value)) {
 			return i
 		}
 	}
 	return -1
+}
+
+func requireRoutingOrder(t *testing.T, rules []any, tail int) {
+	t.Helper()
+	proxy := ruleIndex(rules, jsonDomain, "geosite:youtube")
+	direct := ruleIndex(rules, jsonIP, "geoip:ru")
+	if proxy < 0 || proxy >= direct || direct >= tail {
+		t.Errorf("want proxy domain before direct IP before provider or fallback: %v", rules)
+	}
 }
 
 // catchAll reports whether a rule matches everything to the outbound tag.
@@ -220,7 +222,7 @@ func catchAll(rule any, tag string) bool {
 	if !ok || fields[jsonOutboundTag] != tag {
 		return false
 	}
-	return fields[jsonDomain] == nil && fields[jsonIP] == nil
+	return fields["network"] == "tcp,udp" && fields[jsonDomain] == nil && fields[jsonIP] == nil
 }
 
 // dnsAddresses lists the address entries of a rebuilt DNS block.
@@ -320,7 +322,8 @@ func TestRewriteBakesXrayConfig(t *testing.T) {
 	}
 
 	// Replace mode drops the provider rule and closes with a catch-all.
-	if ruleIndex(rules, testProviderRule) >= 0 {
+	requireRoutingOrder(t, rules, len(rules)-1)
+	if ruleIndex(rules, jsonDomain, testProviderRule) >= 0 {
 		t.Errorf("replace mode kept the provider rule: %v", rules)
 	}
 	if !catchAll(rules[len(rules)-1], "proxy") {
@@ -338,8 +341,28 @@ func TestRewriteBakesXrayConfig(t *testing.T) {
 		t.Errorf("provider DNS survived: %v", addresses)
 	}
 	routing, _ := doc[jsonRouting].(map[string]any)
-	if routing[jsonDomainStrategy] != "IPIfNonMatch" {
-		t.Errorf("domain strategy = %v, want IPIfNonMatch", routing[jsonDomainStrategy])
+	if routing[jsonDomainStrategy] != "IPOnDemand" {
+		t.Errorf("domain strategy = %v, want IPOnDemand", routing[jsonDomainStrategy])
+	}
+}
+
+func TestRewriteDomainStrategy(t *testing.T) {
+	for _, tc := range []struct{ profile, want string }{
+		{`{}`, "IPOnDemand"},
+		{`{"DomainStrategy":"AsIs"}`, "AsIs"},
+	} {
+		f := &fakeFetcher{result: okResult(testXrayConfig)}
+		out, err := Rewrite(
+			context.Background(), f, rewriteTestKey, testSessionID,
+			up.Request{URL: testUpstreamURL}, []byte(tc.profile), "", "", "", slog.New(slog.DiscardHandler),
+		)
+		if err != nil {
+			t.Fatalf("Rewrite: %v", err)
+		}
+		routing, _ := decodeObject(t, out.Body)[jsonRouting].(map[string]any)
+		if got := routing[jsonDomainStrategy]; got != tc.want {
+			t.Errorf("profile %s: domain strategy = %v, want %s", tc.profile, got, tc.want)
+		}
 	}
 }
 
@@ -373,13 +396,10 @@ func TestRewritePrependsKrotRules(t *testing.T) {
 	if !ruleSends(rules, jsonDomain, testProviderRule, "proxy") {
 		t.Fatalf("provider rule did not survive the prepend: %v", rules)
 	}
-	krot, provider := ruleIndex(rules, "geosite:youtube"), ruleIndex(rules, testProviderRule)
-	if krot < 0 || krot > provider {
-		t.Errorf("krot rules (%d) must precede the provider rule (%d): %v", krot, provider, rules)
-	}
-	// The provider rule still supplies the default route, so no catch-all.
-	if catchAll(rules[len(rules)-1], "proxy") {
-		t.Errorf("catch-all appended although provider rules exist: %v", rules)
+	provider := ruleIndex(rules, jsonDomain, testProviderRule)
+	requireRoutingOrder(t, rules, provider)
+	if provider != len(rules)-1 {
+		t.Errorf("unexpected rules after provider rule: %v", rules)
 	}
 }
 
@@ -414,6 +434,7 @@ func TestRewriteBakesConfigArray(t *testing.T) {
 	if !ruleSends(secondRules, jsonDomain, "geosite:youtube", "edge") {
 		t.Errorf("second config not mapped onto its own tag: %v", secondRules)
 	}
+	requireRoutingOrder(t, secondRules, len(secondRules)-1)
 	if !catchAll(secondRules[len(secondRules)-1], "edge") {
 		t.Errorf("second config has no catch-all: %v", secondRules)
 	}

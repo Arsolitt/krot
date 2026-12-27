@@ -24,6 +24,7 @@ internal/store/          PostgreSQL store (users, servers, inbounds, server stat
 internal/store/migrations/  embedded golang-migrate migrations, applied at startup
 internal/model/          domain types shared by the control plane and the agents
 internal/render/         sing-box config renderer, share-link builders, Happ routing profile
+internal/geoip/          public Xray GeoIP file with IPverse Geo prefixes for Russia
 internal/staticmerge/    validate + splice the active users into an operator-owned base config
 internal/sub/            subscription token derivation and /sub/{token} endpoint
 internal/web/            templ + htmx portal (user page, read-only admin, routing page)
@@ -342,14 +343,13 @@ Response headers:
 | `support-url` | `KROT_PROFILE_SUPPORT_URL` |
 | `routing` | the `happ://routing/onadd/<base64 profile>` deeplink |
 
-The routing profile splits traffic on the client: RU geosite categories,
-`geoip:ru` and the private ranges go direct, `geosite:category-ads-all` is
-blocked, the international service sets the client-side rules proxy ride
-`ProxySites` (the Google and AI/dev suites, Telegram, Discord and the cloud,
-CDN and hosting providers), and everything else is tunnelled (`GlobalProxy`).
-Geofile sources are the Loyalsoldier release assets, which Happ keeps in sync
-by default; the itdog and custom rule sets of the sing-box client profile are
-not carried by any published dataset and stay out of the Happ profile.
+The Happ profile uses `IPOnDemand`. In rebuilt JSON, Xray checks krot's domain rules first: block ads, send RU sites directly and proxy listed international services. If none matches, Xray resolves the destination as needed to check IP rules. An address in `geoip:ru` or a listed private range goes direct even when the name is not in a RU category. A domain explicitly routed through the proxy stays proxied even if it resolves to a Russian IP.
+
+Happ downloads `geosite.dat` from [Loyalsoldier](https://github.com/Loyalsoldier/v2ray-rules-dat) and `geoip.dat` from `<KROT_BASE_URL>/geoip.dat`. The control plane replaces only the `RU` category in Loyalsoldier’s GeoIP file with [IPverse Geo](https://github.com/ipverse/geo-ip-blocks/tree/master/country/ru) IPv4 and IPv6 prefixes. IPverse uses network registrations including sub-allocations, not measured physical locations. Other categories are unchanged and can overlap `RU`.
+
+Allow outbound HTTPS from the control plane to GitHub raw content and release assets, including redirects. Each replica downloads both sources at startup and refreshes its in-memory copy daily. On failure it retries after five minutes and serves the last successful file for up to seven days. Before the first successful download or after expiry, the file endpoint returns `503` with `Retry-After`. No subscription request triggers a download.
+
+The modified GeoIP file includes GeoLite Data created by [MaxMind](https://www.maxmind.com/) and is distributed under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/). The IPverse Geo data is [CC0](https://github.com/ipverse/geo-ip-blocks/blob/master/LICENSE).
 
 Because the profile is identical for every client and holds no per-user data,
 it is also served unauthenticated:
@@ -358,6 +358,7 @@ it is also served unauthenticated:
 | --- | --- |
 | `GET /routing` | Landing page with an "Add to Happ" button and a copy button for the deeplink. |
 | `GET /routing.json` | The raw profile as `application/json` — for scripts and clients that fetch it directly. |
+| `GET /geoip.dat` | The binary Xray GeoIP database. Supports conditional downloads with `ETag`. |
 | `GET /routing/import` | `302` to the `happ://routing/onadd/...` deeplink, so a plain `https://` URL can be pasted into a phone. |
 
 `/routing` matches only that exact path; it does not swallow `/routing.json`

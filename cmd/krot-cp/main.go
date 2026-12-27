@@ -25,6 +25,7 @@ import (
 	"github.com/Arsolitt/krot/internal/authentik"
 	"github.com/Arsolitt/krot/internal/cpapi"
 	"github.com/Arsolitt/krot/internal/directory"
+	"github.com/Arsolitt/krot/internal/geoip"
 	"github.com/Arsolitt/krot/internal/oidc"
 	"github.com/Arsolitt/krot/internal/rebuild"
 	"github.com/Arsolitt/krot/internal/render"
@@ -273,11 +274,11 @@ func run() error {
 	// The routing profile is static for the process lifetime; a build
 	// failure (blank profile title) must abort startup rather than serve
 	// subscriptions without routing.
-	routingURI, err := render.HappRoutingLink(cfg.ProfileTitle)
+	routingURI, err := render.HappRoutingLink(cfg.ProfileTitle, cfg.BaseURL)
 	if err != nil {
 		return fmt.Errorf("happ routing profile: %w", err)
 	}
-	routingProfile, err := render.HappRoutingProfileJSON(cfg.ProfileTitle)
+	routingProfile, err := render.HappRoutingProfileJSON(cfg.ProfileTitle, cfg.BaseURL)
 	if err != nil {
 		return fmt.Errorf("happ routing profile: %w", err)
 	}
@@ -289,6 +290,9 @@ func run() error {
 		UpdateIntervalHours: cfg.ProfileIntervalH,
 		RoutingURI:          routingURI,
 	}, st, checker, logger)
+
+	var geoDB geoip.Database
+	go geoDB.Run(ctx, logger)
 
 	syncTrigger := make(chan struct{}, 1)
 	go syncLoop(ctx, logger, st, src, cfg.SyncInterval, syncTrigger)
@@ -309,6 +313,7 @@ func run() error {
 			logger,
 			routingURI,
 			routingProfile,
+			&geoDB,
 		),
 		ReadHeaderTimeout: readHeaderTimeout,
 	}
@@ -439,6 +444,7 @@ func newMux(
 	logger *slog.Logger,
 	routingURI string,
 	routingProfile []byte,
+	geoDB http.Handler,
 ) *http.ServeMux {
 	mux := http.NewServeMux()
 
@@ -503,6 +509,7 @@ func newMux(
 	mux.HandleFunc("GET /routing", pages.RoutingPage)
 	mux.HandleFunc("GET /routing.json", pages.RoutingProfile)
 	mux.HandleFunc("GET /routing/import", pages.RoutingImport)
+	mux.Handle("GET "+render.GeoIPPath, geoDB)
 
 	registerRebuild(mux, cfg, pages, subs, routingProfile, logger)
 

@@ -13,6 +13,16 @@ tag of the version; its heading date is the day the section was opened.
 
 Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.6.2] - 2026-12-27
+
+### Changed
+
+- Happ now downloads `geoip.dat` from the control plane. The `RU` category uses IPv4 and IPv6 prefixes from IPverse Geo, including more specific network assignments. Other categories and the GeoSite source are unchanged.
+
+### Fixed
+
+- Happ profiles now use `IPOnDemand`. Rebuilt JSON subscriptions match domains and IP ranges independently, so a Russian IP no longer needs a matching Russian domain to go direct. Explicit domain rules still take priority.
+
 ## [0.6.1] - 2026-12-27
 
 ### Fixed

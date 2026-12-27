@@ -62,7 +62,7 @@ func happString(t *testing.T, profile map[string]any, key string) string {
 
 func TestHappRoutingLink(t *testing.T) {
 	const name = "Krot"
-	link, err := HappRoutingLink(name)
+	link, err := HappRoutingLink(name, "https://vpn.example.test")
 	if err != nil {
 		t.Fatalf("HappRoutingLink(%q): %v", name, err)
 	}
@@ -75,7 +75,7 @@ func TestHappRoutingLink(t *testing.T) {
 }
 
 func TestHappRoutingProfileRouting(t *testing.T) {
-	link, err := HappRoutingLink("Krot")
+	link, err := HappRoutingLink("Krot", "https://portal.example.test/vpn/")
 	if err != nil {
 		t.Fatalf("HappRoutingLink: %v", err)
 	}
@@ -183,7 +183,7 @@ func TestHappRoutingProfileRouting(t *testing.T) {
 
 	for key, want := range map[string]string{
 		"GlobalProxy":    "true",
-		"DomainStrategy": "IPIfNonMatch",
+		"DomainStrategy": "IPOnDemand",
 		"FakeDNS":        "false",
 	} {
 		if got := happString(t, profile, key); got != want {
@@ -209,22 +209,28 @@ func TestHappRoutingProfileRouting(t *testing.T) {
 		t.Errorf("DnsHosts: got %#v, want {\"dns.google\": %q}", profile["DnsHosts"], dotServer)
 	}
 
-	// Tags are resolved from the client's own geofiles, so the profile must
-	// point at the Loyalsoldier release assets the tags were verified against.
-	for key, wantSuffix := range map[string]string{
-		"Geositeurl": "/Loyalsoldier/v2ray-rules-dat/releases/latest/download/geosite.dat",
-		"Geoipurl":   "/Loyalsoldier/v2ray-rules-dat/releases/latest/download/geoip.dat",
+	for key, want := range map[string]string{
+		"Geositeurl":  "https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/geosite.dat",
+		"Geoipurl":    "https://portal.example.test/vpn/geoip.dat",
+		"LastUpdated": "1798329600",
 	} {
-		got := happString(t, profile, key)
-		if !strings.HasSuffix(got, wantSuffix) {
-			t.Errorf("%s: got %q, want a URL ending in %q", key, got, wantSuffix)
+		if got := happString(t, profile, key); got != want {
+			t.Errorf("%s: got %q, want %q", key, got, want)
+		}
+	}
+}
+
+func TestHappRoutingLinkRejectsBlankBaseURL(t *testing.T) {
+	for _, baseURL := range []string{"", " \t\n", "/"} {
+		if link, err := HappRoutingLink("Krot", baseURL); err == nil || link != "" {
+			t.Errorf("base URL %q: got link %q, error %v; want no link and an error", baseURL, link, err)
 		}
 	}
 }
 
 func TestHappRoutingLinkRejectsBlankName(t *testing.T) {
 	for _, name := range []string{"", " ", "\t\n"} {
-		link, err := HappRoutingLink(name)
+		link, err := HappRoutingLink(name, "https://vpn.example.test")
 		if err == nil {
 			t.Errorf("HappRoutingLink(%q): got link %q, want error", name, link)
 			continue

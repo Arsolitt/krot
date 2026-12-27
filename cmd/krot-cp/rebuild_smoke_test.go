@@ -75,7 +75,8 @@ func rebuildSmoke(t *testing.T, fetcher upstream.Fetcher) (http.Handler, string)
 	t.Helper()
 
 	key := []byte("0123456789abcdef0123456789abcdef")
-	profileJSON, err := render.HappRoutingProfileJSON("Rebuild Smoke")
+	const baseURL = "https://vpn.example.test"
+	profileJSON, err := render.HappRoutingProfileJSON("Rebuild Smoke", baseURL)
 	if err != nil {
 		t.Fatalf("profile json: %v", err)
 	}
@@ -83,13 +84,13 @@ func rebuildSmoke(t *testing.T, fetcher upstream.Fetcher) (http.Handler, string)
 
 	const secret = "sesame"
 	subs := sub.New(key, sub.DefaultTokenNamespace, sub.Profile{
-		BaseURL:             "https://vpn.example.test",
+		BaseURL:             baseURL,
 		Title:               "Krot VPN",
 		UpdateIntervalHours: 24,
 	}, fakeUsers{}, fakeAuthz{}, logger)
 
 	pages := &web.Deps{
-		BaseURL:            "https://vpn.example.test",
+		BaseURL:            baseURL,
 		ProfileTitle:       "Krot VPN",
 		RoutingProfileJSON: profileJSON,
 		RebuildCreate:      buildRebuild(key, secret),
@@ -98,10 +99,29 @@ func rebuildSmoke(t *testing.T, fetcher upstream.Fetcher) (http.Handler, string)
 	}
 
 	mux := http.NewServeMux()
+	mux.HandleFunc("GET /routing.json", pages.RoutingProfile)
 	mux.HandleFunc("GET /rebuild", pages.RebuildPage)
 	mux.HandleFunc("POST /rebuild", pages.RebuildCreateHandler)
 	mux.Handle("GET /rbr/{token}", subs.RebuildHandler(key, fetcher, profileJSON, logger))
 	return mux, secret
+}
+
+func TestRebuildSmokePublicRoutingProfile(t *testing.T) {
+	mux, _ := rebuildSmoke(t, &recordingFetcher{})
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/routing.json", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /routing.json = %d, want 200", rec.Code)
+	}
+	var profile struct {
+		GeoIPURL string `json:"Geoipurl"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &profile); err != nil {
+		t.Fatalf("parse public routing profile: %v", err)
+	}
+	if want := "https://vpn.example.test/geoip.dat"; profile.GeoIPURL != want {
+		t.Errorf("public Geoipurl = %q, want %q", profile.GeoIPURL, want)
+	}
 }
 
 // providerJSON supplies a provider outbound for each routing target.
@@ -137,10 +157,11 @@ func checkRebuildRoutingProfile(t *testing.T, header string, blocked []string) {
 	if err := json.Unmarshal(payload, &profile); err != nil {
 		t.Fatalf("parse routing profile: %v", err)
 	}
-	for name, raw := range map[string]string{"Geositeurl": profile.GeositeURL, "Geoipurl": profile.GeoIPURL} {
-		if u, err := url.Parse(raw); err != nil || u.Scheme != "https" || u.Host == "" {
-			t.Errorf("%s = %q, want an HTTPS geofile URL", name, raw)
-		}
+	if want := "https://vpn.example.test/geoip.dat"; profile.GeoIPURL != want {
+		t.Errorf("rebuilt Geoipurl = %q, want %q", profile.GeoIPURL, want)
+	}
+	if u, err := url.Parse(profile.GeositeURL); err != nil || u.Scheme != "https" || u.Host == "" {
+		t.Errorf("Geositeurl = %q, want an HTTPS geofile URL", profile.GeositeURL)
 	}
 	if !slices.Contains(profile.DirectSites, "geosite:category-bank-ru") {
 		t.Errorf("bank category missing from DirectSites: %v", profile.DirectSites)
@@ -214,7 +235,8 @@ func TestRebuildSmokeEndToEnd(t *testing.T) {
 		} `json:"outbounds"`
 		DNS     map[string]any `json:"dns"`
 		Routing struct {
-			Rules []struct {
+			DomainStrategy string `json:"domainStrategy"`
+			Rules          []struct {
 				OutboundTag string   `json:"outboundTag"`
 				Domain      []string `json:"domain"`
 			} `json:"rules"`
@@ -228,6 +250,9 @@ func TestRebuildSmokeEndToEnd(t *testing.T) {
 	}
 	if baked.DNS == nil {
 		t.Error("baked document carries no dns block")
+	}
+	if baked.Routing.DomainStrategy != "IPOnDemand" {
+		t.Errorf("rebuilt domain strategy = %q, want IPOnDemand", baked.Routing.DomainStrategy)
 	}
 	var proxyRule bool
 	var blocked []string

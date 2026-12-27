@@ -16,6 +16,7 @@ COPY internal/model/ internal/model/
 COPY internal/render/ internal/render/
 COPY internal/authentik/ internal/authentik/
 COPY internal/directory/ internal/directory/
+COPY internal/geoip/ internal/geoip/
 COPY internal/zitadel/ internal/zitadel/
 COPY internal/oidc/ internal/oidc/
 COPY internal/sub/ internal/sub/

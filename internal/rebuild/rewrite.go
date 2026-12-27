@@ -40,10 +40,8 @@ const (
 	// rules (and the balancers they feed) alive for unmatched traffic.
 	routeModeReplace = "replace"
 
-	// defaultDomainStrategy is the routing strategy used when the krot
-	// profile itself carries none: domain rules match first, names that do
-	// not resolve are re-matched by IP.
-	defaultDomainStrategy = "IPIfNonMatch"
+	// Resolve unmatched names at the first IP rule, before any catch-all.
+	defaultDomainStrategy = "IPOnDemand"
 
 	// headerHWID and headerXHWID are the client identification headers
 	// providers count devices by. Their spellings differ, so both are
@@ -89,6 +87,7 @@ const (
 	jsonOutboundTag    = "outboundTag"
 	jsonDomain         = "domain"
 	jsonIP             = "ip"
+	jsonNetwork        = "network"
 	jsonDNS            = "dns"
 	jsonRouting        = "routing"
 	jsonRules          = "rules"
@@ -408,7 +407,7 @@ func bakeDocument(
 	// once they are gone (or were never there), GlobalProxy needs an explicit
 	// catch-all so unmatched traffic still tunnels.
 	if profile.globalProxy && (replace || len(existing) == 0) {
-		rules = append(rules, fieldRule(proxyTag, nil, nil))
+		rules = append(rules, fieldRule(proxyTag, jsonNetwork, "tcp,udp"))
 	}
 	routing[jsonRules] = rules
 	routing[jsonDomainStrategy] = profile.strategy()
@@ -710,44 +709,32 @@ func dnsServer(address string, domains []string) map[string]any {
 	return entry
 }
 
-// routingRules maps the profile onto the config's own outbound tags: ads are
-// blocked, the RU/private categories go direct, the international categories
-// go proxy. A target tag the config does not carry drops its rules (the caller
-// logs that), and an empty category list emits no rule at all.
+// routingRules keeps domain and IP matches separate because Xray ANDs fields
+// within a rule. All domain decisions precede the first IPOnDemand lookup.
 func (p *happProfile) routingRules(proxyTag, directTag, blockTag string) []any {
-	targets := []routingTarget{
-		{tag: blockTag, domains: p.blockSites, ips: p.blockIP},
-		{tag: directTag, domains: p.directSites, ips: p.directIP},
-		{tag: proxyTag, domains: p.proxySites, ips: p.proxyIP},
+	matchers := [...]struct {
+		tag    string
+		field  string
+		values []string
+	}{
+		{blockTag, jsonDomain, p.blockSites},
+		{directTag, jsonDomain, p.directSites},
+		{proxyTag, jsonDomain, p.proxySites},
+		{blockTag, jsonIP, p.blockIP},
+		{directTag, jsonIP, p.directIP},
+		{proxyTag, jsonIP, p.proxyIP},
 	}
-	rules := make([]any, 0, len(targets))
-	for _, target := range targets {
-		if target.tag == "" || (len(target.domains) == 0 && len(target.ips) == 0) {
-			continue
+	rules := make([]any, 0, len(matchers)+1)
+	for _, matcher := range matchers {
+		if matcher.tag != "" && len(matcher.values) > 0 {
+			rules = append(rules, fieldRule(matcher.tag, matcher.field, matcher.values))
 		}
-		rules = append(rules, fieldRule(target.tag, target.domains, target.ips))
 	}
 	return rules
 }
 
-// routingTarget is one outbound tag with the profile categories routing to it.
-type routingTarget struct {
-	tag     string
-	domains []string
-	ips     []string
-}
-
-// fieldRule is one Xray field routing rule: the given destinations go to tag,
-// with empty destination lists omitted.
-func fieldRule(tag string, domains, ips []string) map[string]any {
-	rule := map[string]any{jsonType: jsonRuleType, jsonOutboundTag: tag}
-	if len(domains) > 0 {
-		rule[jsonDomain] = stringList(domains)
-	}
-	if len(ips) > 0 {
-		rule[jsonIP] = stringList(ips)
-	}
-	return rule
+func fieldRule(tag, field string, value any) map[string]any {
+	return map[string]any{jsonType: jsonRuleType, jsonOutboundTag: tag, field: value}
 }
 
 // stringList wraps strings as a JSON list, never nil so lists marshal as []
