@@ -13,6 +13,12 @@ tag of the version; its heading date is the day the section was opened.
 
 Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.6.1] - 2026-12-27
+
+### Fixed
+
+- Rebuilt JSON subscriptions now tell Happ where to download the GeoSite and GeoIP files required by their routing rules. Previously, Xray could fail to start with `code not found in geosite.dat` when the client's database lacked a required category.
+
 ## [0.6.0] - 2026-10-28
 
 ### Added

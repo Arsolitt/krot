@@ -365,12 +365,7 @@ or `/routing/import`.
 
 ## Subscription re-builder (`/rebuild` and `/rbr`)
 
-Happ hands a JSON subscription to Xray 1:1 and does not apply routing-profile
-rules to it, so a client whose provider serves an Xray JSON subscription
-cannot use krot's routing profile — the profile only exists for link-list
-subscriptions. The re-builder closes that gap server-side: krot fetches the
-provider subscription itself, rewrites it with the krot routing profile, and
-serves the result.
+Happ passes JSON subscriptions straight to Xray without applying the routing profile's rules. The re-builder writes krot's DNS and routing rules into the JSON itself. For both JSON and link lists, the `routing` response header carries krot's `happ://routing/onadd/<base64>` profile so Happ can download the GeoSite and GeoIP files those rules need.
 
 | Route | Purpose |
 | --- | --- |
@@ -394,18 +389,11 @@ same endpoint serves both halves of a provider's catalogue:
   is loopback or freedom-adjacent, the first remaining non-plumbing outbound.
   When nothing resolves, the request fails closed with the available outbound
   tags named, never a config with broken references.
-- **Link list** (plain or base64): re-emitted as-is with the
-  `happ://routing/onadd/<base64>` deeplink prepended and advertised in the
-  `routing` header, exactly like a `/sub` response.
+- **Link list** (plain or base64): the first line repeats the `routing` header's deeplink, followed by the provider's links.
 - Anything else fails closed: an unrecognized payload is never served as a
   subscription.
 
-To verify the proxy tag resolution without a client, the emitted rules are
-plain JSON — fetch them through the `routing` header, which carries the
-`happ://routing/onadd/...` deeplink (its base64 decodes to the profile), or
-through the baked config itself. Only the provider's own JSON shows its
-outbound tags; the rebuilt response shows both the tags and what the rules
-reference, and the two must agree:
+To verify proxy tag resolution without a client, inspect the rebuilt JSON body. Unlike the profile in the `routing` header, it contains both the provider's outbound tags and the rules that reference them:
 
 ```sh
 # Outbound tags of the provider config (via your own access to it):

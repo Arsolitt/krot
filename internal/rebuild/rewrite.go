@@ -136,7 +136,8 @@ var passthroughProfileHeaders = []string{
 }
 
 // Rewrite fetches the provider subscription behind req and returns it with
-// krot's routing profile enforced:
+// krot's routing profile in the Routing header. Happ uses the profile's
+// geofile URLs even for JSON configs, which still need baked rules and DNS:
 //
 //   - an Xray JSON config — a single object or an array of configs — keeps
 //     the provider's outbounds, gets the krot DNS block, and gets krot routing
@@ -144,13 +145,12 @@ var passthroughProfileHeaders = []string{
 //     array as one config per host; a host config without a usable proxy
 //     outbound cannot route anything, so it is dropped from the array
 //     instead of failing every other host's config;
-//   - a plain or base64 link list is re-emitted with the
-//     happ://routing/onadd deeplink carrying the profile prepended, and the
-//     same deeplink is reported in the routing header;
+//   - a plain or base64 link list is re-emitted with the same
+//     happ://routing/onadd deeplink prepended;
 //   - anything else fails closed, so an unrecognized payload is never served
 //     to a client as a subscription.
 //
-// Upstream Happ management headers are relayed unchanged. sessionID is
+// Allowlisted upstream metadata is relayed unchanged. sessionID is
 // attached to the upstream fetch as the device identity when the client sent
 // none, so device counting stays stable per rebuilt subscription, and the
 // fetch also carries a hashed SessionID cache discriminator derived from it,
@@ -206,7 +206,7 @@ func Rewrite(
 	}
 
 	format := "links"
-	var routingURI string
+	routingURI := happRoutingPrefix + base64.StdEncoding.EncodeToString(profile.payload)
 	// proxyTag and outboundTags carry the JSON mapping the log reports: the
 	// tag every krot rule targets and the tags the provider config carried.
 	var (
@@ -225,10 +225,11 @@ func Rewrite(
 		}
 	} else {
 		out.ContentType = contentTypePlain
-		out.Body, routingURI, err = bakeLinkList(res.Body, profile.payload)
+		links, err := decodeLinks(res.Body)
 		if err != nil {
 			return up.Result{}, err
 		}
+		out.Body = []byte(routingURI + "\n" + links + "\n")
 	}
 	out.ProfileHeaders = passthroughHeaders(res.ProfileHeaders, routingURI)
 
@@ -573,9 +574,7 @@ type happProfile struct {
 }
 
 // newHappProfile decodes profileJSON — krot's own routing profile — and
-// replaces its ad-blocking site list with the one the ads mode selects. The
-// mutated profile is what the rebuilt subscription carries, link line and all,
-// so a client importing it sees the operator's ads choice.
+// replaces its ad-blocking site list for both the Routing header and the body.
 func newHappProfile(profileJSON []byte, adsMode string) (*happProfile, error) {
 	blockSites, err := adsBlockSites(adsMode)
 	if err != nil {
@@ -816,19 +815,6 @@ func globalProxyEnabled(doc map[string]any) bool {
 	}
 }
 
-// bakeLinkList re-emits a link list with the krot routing profile prepended as
-// a happ://routing/onadd deeplink. It returns the rebuilt body and the same
-// deeplink, which the caller advertises in the routing header.
-func bakeLinkList(body, profilePayload []byte) ([]byte, string, error) {
-	links, err := decodeLinks(body)
-	if err != nil {
-		return nil, "", err
-	}
-	routingURI := happRoutingPrefix + base64.StdEncoding.EncodeToString(profilePayload)
-	rebuilt := routingURI + "\n" + links + "\n"
-	return []byte(rebuilt), routingURI, nil
-}
-
 // decodeLinks extracts the provider links from a plain or base64 link list.
 // Both paths require every non-empty line to look like a link, so a payload
 // that merely happens to be base64-decodable is still rejected rather than
@@ -887,11 +873,8 @@ func looksLikeLink(line string) bool {
 	return true
 }
 
-// passthroughHeaders builds the rebuilt subscription's profile headers: the
-// upstream management headers, plus the routing deeplink for link-list bodies.
-// A provider routing header is deliberately not relayed: the rebuilt
-// subscription carries krot's own profile, and a stale provider profile would
-// fight it.
+// passthroughHeaders preserves allowed metadata but always supplies krot's
+// routing deeplink instead of the provider's.
 func passthroughHeaders(upstream http.Header, routingURI string) http.Header {
 	out := http.Header{}
 	for _, name := range passthroughProfileHeaders {
@@ -899,8 +882,6 @@ func passthroughHeaders(upstream http.Header, routingURI string) http.Header {
 			out.Set(name, value)
 		}
 	}
-	if routingURI != "" {
-		out.Set(headerRouting, routingURI)
-	}
+	out.Set(headerRouting, routingURI)
 	return out
 }

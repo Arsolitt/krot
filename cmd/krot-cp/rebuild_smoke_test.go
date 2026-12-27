@@ -20,6 +20,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -103,18 +104,51 @@ func rebuildSmoke(t *testing.T, fetcher upstream.Fetcher) (http.Handler, string)
 	return mux, secret
 }
 
-// providerJSON is a two-outbound Xray config shaped like a provider
-// subscription: a direct outbound and the proxy the rebuild must map to.
+// providerJSON supplies a provider outbound for each routing target.
 func providerJSON() []byte {
 	return []byte(`{
 		"log": {"loglevel": "warning"},
 		"inbounds": [{"port": 10808, "protocol": "socks", "tag": "socks"}],
 		"outbounds": [
 			{"protocol": "freedom", "tag": "direct"},
+			{"protocol": "blackhole", "tag": "block"},
 			{"protocol": "vless", "tag": "proxy", "settings": {}}
 		],
 		"routing": {"domainStrategy": "AsIs", "rules": [{"type": "field", "domain": ["ext:geo:fake"], "outboundTag": "proxy"}]}
 	}`)
+}
+
+func checkRebuildRoutingProfile(t *testing.T, header string, blocked []string) {
+	t.Helper()
+	encoded, ok := strings.CutPrefix(header, "happ://routing/onadd/")
+	if !ok {
+		t.Fatal("missing Happ routing/onadd deeplink in Routing header")
+	}
+	payload, err := base64.StdEncoding.DecodeString(encoded)
+	if err != nil {
+		t.Fatalf("decode routing profile: %v", err)
+	}
+	var profile struct {
+		GeositeURL  string   `json:"Geositeurl"`
+		GeoIPURL    string   `json:"Geoipurl"`
+		DirectSites []string `json:"DirectSites"`
+		BlockSites  []string `json:"BlockSites"`
+	}
+	if err := json.Unmarshal(payload, &profile); err != nil {
+		t.Fatalf("parse routing profile: %v", err)
+	}
+	for name, raw := range map[string]string{"Geositeurl": profile.GeositeURL, "Geoipurl": profile.GeoIPURL} {
+		if u, err := url.Parse(raw); err != nil || u.Scheme != "https" || u.Host == "" {
+			t.Errorf("%s = %q, want an HTTPS geofile URL", name, raw)
+		}
+	}
+	if !slices.Contains(profile.DirectSites, "geosite:category-bank-ru") {
+		t.Errorf("bank category missing from DirectSites: %v", profile.DirectSites)
+	}
+	if !slices.Equal(profile.BlockSites, []string{"geosite:category-ads"}) ||
+		!slices.Equal(profile.BlockSites, blocked) {
+		t.Errorf("want light ads in both profile and baked rules, got %v and %v", profile.BlockSites, blocked)
+	}
 }
 
 // TestRebuildSmokeEndToEnd drives the whole feature over real HTTP: POST the
@@ -189,18 +223,23 @@ func TestRebuildSmokeEndToEnd(t *testing.T) {
 	if err := json.Unmarshal(getRec.Body.Bytes(), &baked); err != nil {
 		t.Fatalf("served body is not JSON: %v", err)
 	}
-	if len(baked.Outbounds) != 2 {
-		t.Errorf("provider outbounds = %d, want 2 (kept verbatim)", len(baked.Outbounds))
+	if len(baked.Outbounds) != 3 {
+		t.Errorf("provider outbounds = %d, want 3 (kept verbatim)", len(baked.Outbounds))
 	}
 	if baked.DNS == nil {
 		t.Error("baked document carries no dns block")
 	}
 	var proxyRule bool
+	var blocked []string
 	for _, rule := range baked.Routing.Rules {
-		if rule.OutboundTag == "proxy" {
+		switch rule.OutboundTag {
+		case "proxy":
 			proxyRule = true
+		case "block":
+			blocked = append(blocked, rule.Domain...)
 		}
 	}
+	checkRebuildRoutingProfile(t, getRec.Header().Get("Routing"), blocked)
 	if !proxyRule {
 		t.Errorf("no routing rule targets the provider proxy tag; rules: %+v", baked.Routing.Rules)
 	}

@@ -107,8 +107,7 @@ func (s *Server) handleRebuild(
 	}
 
 	h := w.Header()
-	// Relay every Happ management header the fetcher surfaced; the routing
-	// header the rewriter sets for link-list payloads travels the same way.
+	// The rewriter supplies krot's Routing header alongside provider metadata.
 	for name, values := range res.ProfileHeaders {
 		for _, value := range values {
 			h.Add(name, value)

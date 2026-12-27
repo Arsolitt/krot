@@ -277,6 +277,17 @@ func profileSites(t *testing.T, profile map[string]any, key string) []string {
 	return sites
 }
 
+func requireKrotRoutingHeader(t *testing.T, headers http.Header) {
+	t.Helper()
+	values := headers.Values(headerRouting)
+	if len(values) != 1 || !strings.HasPrefix(values[0], happRoutingPrefix) {
+		t.Fatalf("routing headers = %q, want one Happ routing deeplink", values)
+	}
+	if profile := routingProfile(t, values[0]); profile["Name"] != "Krot VPN" {
+		t.Errorf("routing profile name = %v, want Krot VPN", profile["Name"])
+	}
+}
+
 func TestRewriteBakesXrayConfig(t *testing.T) {
 	out, err := rewriteOnce(t, testXrayConfig, "", "", routeModeReplace)
 	if err != nil {
@@ -288,9 +299,7 @@ func TestRewriteBakesXrayConfig(t *testing.T) {
 	if out.ContentType != contentTypeJSON {
 		t.Errorf("content-type = %q, want the classified JSON type %q", out.ContentType, contentTypeJSON)
 	}
-	if vals := out.ProfileHeaders.Values(headerRouting); len(vals) != 0 {
-		t.Errorf("routing header = %q, want none for a baked config", vals)
-	}
+	requireKrotRoutingHeader(t, out.ProfileHeaders)
 
 	doc := decodeObject(t, out.Body)
 	if doc["remarks"] != "provider" {
@@ -382,6 +391,7 @@ func TestRewriteBakesConfigArray(t *testing.T) {
 		]
 	}`
 	out := runRewrite(t, "["+testXrayConfig+","+second+"]")
+	requireKrotRoutingHeader(t, out.ProfileHeaders)
 
 	docs := decodeArray(t, out.Body)
 	if len(docs) != 2 {
