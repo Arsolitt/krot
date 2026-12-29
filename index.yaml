@@ -4,6 +4,21 @@ entries:
   - annotations:
       artifacthub.io/license: AGPL-3.0-or-later
     apiVersion: v2
+    appVersion: 0.7.0
+    created: "2026-12-29T17:39:30.640549233Z"
+    description: 'Krot proxy node agents: sing-box supervised by the control plane'
+    digest: fc455568f0ed91d4db3d0174107a16c020e5a5cf7aebb2661f1a266508f80329
+    home: https://github.com/Arsolitt/krot
+    name: krot-agent
+    sources:
+    - https://github.com/Arsolitt/krot
+    type: application
+    urls:
+    - https://github.com/Arsolitt/krot/releases/download/v0.7.0/krot-agent-0.7.0.tgz
+    version: 0.7.0
+  - annotations:
+      artifacthub.io/license: AGPL-3.0-or-later
+    apiVersion: v2
     appVersion: 0.7.0-rc.1
     created: "2026-12-29T17:27:11.527858952Z"
     description: 'Krot proxy node agents: sing-box supervised by the control plane'
@@ -285,6 +300,21 @@ entries:
   - annotations:
       artifacthub.io/license: AGPL-3.0-or-later
     apiVersion: v2
+    appVersion: 0.7.0
+    created: "2026-12-29T17:39:30.641131719Z"
+    description: 'Krot control plane: portal, subscriptions, agent API, identity sync'
+    digest: cc384ac55e79cd884c631863abd37369210a3c1cb39870cbaf7fee6d7b755747
+    home: https://github.com/Arsolitt/krot
+    name: krot-control
+    sources:
+    - https://github.com/Arsolitt/krot
+    type: application
+    urls:
+    - https://github.com/Arsolitt/krot/releases/download/v0.7.0/krot-control-0.7.0.tgz
+    version: 0.7.0
+  - annotations:
+      artifacthub.io/license: AGPL-3.0-or-later
+    apiVersion: v2
     appVersion: 0.7.0-rc.1
     created: "2026-12-29T17:27:11.528527119Z"
     description: 'Krot control plane: portal, subscriptions, agent API, identity sync'
@@ -562,4 +592,4 @@ entries:
     urls:
     - https://github.com/Arsolitt/krot/releases/download/v0.1.1/krot-control-0.1.1.tgz
     version: 0.1.1
-generated: "2026-12-29T17:27:11.526997213Z"
+generated: "2026-12-29T17:39:30.639746857Z"
