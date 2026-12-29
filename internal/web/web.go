@@ -76,6 +76,8 @@ type Deps struct {
 	RoutingProfileJSON []byte
 	rebuildLimitOnce   sync.Once
 	RebuildSecretSet   bool
+	// RebuildFixedAvailable enables a second link that uses the server's device identity.
+	RebuildFixedAvailable bool
 }
 
 // limiter returns the rebuild failure limiter, installing the default on
@@ -341,7 +343,7 @@ func (d *Deps) RebuildPage(w http.ResponseWriter, r *http.Request) {
 
 // RebuildCreateHandler answers POST /rebuild — validates the provider
 // subscription URL, asks the wired builder to seal it, and renders the
-// resulting /rbr/ link. htmx requests receive the result fragment alone;
+// available links. htmx requests receive the result fragment alone;
 // plain form posts receive the full page with the result embedded. Failed
 // attempts are throttled per client IP (never per forwarding header), so a
 // client guessing the access secret is answered 429 before the builder is
@@ -388,7 +390,11 @@ func (d *Deps) RebuildCreateHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	limiter.succeed(client)
-	d.rebuildRespond(w, r, RebuildResultData{Link: d.BaseURL + "/rbr/" + token}, http.StatusOK)
+	result := RebuildResultData{Link: d.BaseURL + "/rbr/" + token}
+	if d.RebuildFixedAvailable {
+		result.FixedLink = d.BaseURL + "/rbr-fixed/" + token
+	}
+	d.rebuildRespond(w, r, result, http.StatusOK)
 }
 
 // validateRebuildRequest checks the submitted non-empty fields: a plain https

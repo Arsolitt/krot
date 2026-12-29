@@ -86,6 +86,13 @@ config:
   # revoke every issued link. The optional KROT_REBUILD_SECRET gating the
   # /rebuild form belongs to the out-of-band Secret (secretName).
   KROT_REBUILD_KEY: ""
+  # Set HWID, device OS, OS version and model together to enable /rbr-fixed/ links.
+  # The optional User-Agent defaults to Happ's Android format when empty.
+  KROT_REBUILD_FIXED_HWID: ""
+  KROT_REBUILD_FIXED_DEVICE_OS: ""
+  KROT_REBUILD_FIXED_OS_VERSION: ""
+  KROT_REBUILD_FIXED_DEVICE_MODEL: ""
+  KROT_REBUILD_FIXED_USER_AGENT: ""
   KROT_LISTEN_ADDR: :8080
 
 resources:

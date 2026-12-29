@@ -2,15 +2,16 @@
 // subscription is fetched through the SSRF-guarded upstream fetcher and
 // rewritten with the control plane's routing profile, so Happ clients that
 // cannot apply their own routing profile to a 1:1 JSON passthrough still get
-// krot's rules. Client identification headers travel upstream untouched
-// (within the fetcher's allowlist), keeping the provider's device counting
-// intact.
+// krot's rules. /rbr relays allowlisted client identification headers for
+// provider device counting. /rbr-fixed substitutes a configured Happ identity
+// and uses a separate cache namespace even for the same sealed token.
 
 package sub
 
 import (
 	"log/slog"
 	"net/http"
+	"time"
 
 	"github.com/Arsolitt/krot/internal/rebuild"
 	"github.com/Arsolitt/krot/internal/upstream"
@@ -31,7 +32,7 @@ const (
 	// rebuildMaxConcurrent bounds concurrent rewrites. The fetcher bounds its
 	// own network work, but a cache hit still costs a decode and re-encode of
 	// a body of up to the fetcher's per-response cap on every request, so
-	// without this bound parallel /rbr requests sharing a token could exhaust
+	// without this bound parallel rebuilds sharing a token could exhaust
 	// the control plane's memory and CPU. Exceeding the bound answers 503
 	// rather than queueing, keeping the single-threaded worst case bounded.
 	rebuildMaxConcurrent = 8
@@ -40,14 +41,14 @@ const (
 	rebuildBusyMessage = "subscription rebuild is busy; try again"
 )
 
-// RebuildHandler returns the routed HTTP handler:
-//
-//	GET /rbr/{token} — the subscription sealed into token, fetched upstream
-//	                   and rewritten with the krot routing profile
+// RebuildHandler serves rewritten subscriptions via GET /rbr/{token} using
+// the client's allowlisted headers. When fixed is configured, it also serves
+// GET /rbr-fixed/{token} using only the fixed Happ identity. Both routes
+// share the rewrite limit but keep separate upstream cache entries.
 //
 // The token is a sealed spec (rebuild.Seal) and doubles as the capability:
-// it is the only credential the endpoint accepts, so /rbr deliberately has no
-// auth. key is the dedicated rebuild key (KROT_REBUILD_KEY), held separately
+// it is the only credential either endpoint accepts. key is the dedicated
+// rebuild key (KROT_REBUILD_KEY), held separately
 // from the subscription token key; profileJSON is the routing profile baked
 // into every rebuilt body. Concurrent rewrites are bounded by
 // rebuildMaxConcurrent: a request that finds every slot taken is answered 503
@@ -57,35 +58,44 @@ func (s *Server) RebuildHandler(
 	key []byte,
 	f upstream.Fetcher,
 	profileJSON []byte,
+	fixed rebuild.FixedIdentity,
 	logger *slog.Logger,
 ) http.Handler {
 	if logger == nil {
 		logger = s.logger
 	}
 	slots := make(chan struct{}, rebuildMaxConcurrent)
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /rbr/{token}", func(w http.ResponseWriter, r *http.Request) {
-		select {
-		case slots <- struct{}{}:
-			defer func() { <-slots }()
-		default:
-			w.Header().Set("Retry-After", "1")
-			http.Error(w, rebuildBusyMessage, http.StatusServiceUnavailable)
-			return
+	route := func(identity *rebuild.FixedIdentity) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			select {
+			case slots <- struct{}{}:
+				defer func() { <-slots }()
+			default:
+				w.Header().Set("Retry-After", "1")
+				http.Error(w, rebuildBusyMessage, http.StatusServiceUnavailable)
+				return
+			}
+			s.handleRebuild(w, r, key, f, profileJSON, identity, logger)
 		}
-		s.handleRebuild(w, r, key, f, profileJSON, logger)
-	})
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /rbr/{token}", route(nil))
+	if fixed.Configured() {
+		mux.HandleFunc("GET /rbr-fixed/{token}", route(&fixed))
+	}
 	return mux
 }
 
 // handleRebuild resolves one sealed token and streams the rewritten
-// subscription with the upstream's Happ management headers.
+// subscription with the upstream's Happ management headers. A nil fixed
+// identity selects the client-header relay.
 func (s *Server) handleRebuild(
 	w http.ResponseWriter,
 	r *http.Request,
 	key []byte,
 	f upstream.Fetcher,
 	profileJSON []byte,
+	fixed *rebuild.FixedIdentity,
 	logger *slog.Logger,
 ) {
 	token := r.PathValue("token")
@@ -97,8 +107,16 @@ func (s *Server) handleRebuild(
 		return
 	}
 
-	res, err := rebuild.Rewrite(r.Context(), f, key, rebuild.SessionID(key, token),
-		upstream.Request{URL: spec.UpstreamURL, Header: r.Header},
+	req := upstream.Request{URL: spec.UpstreamURL}
+	var sessionID string
+	if fixed != nil {
+		req.Header = fixed.Headers(time.Now())
+		sessionID = rebuild.FixedSessionID(key, token)
+	} else {
+		req.Header = r.Header
+		sessionID = rebuild.SessionID(key, token)
+	}
+	res, err := rebuild.Rewrite(r.Context(), f, key, sessionID, req,
 		profileJSON, spec.ProxyTag, spec.AdsMode, spec.RouteMode, logger)
 	if err != nil {
 		logger.ErrorContext(r.Context(), "subscription rebuild failed", "error", err)

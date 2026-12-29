@@ -28,6 +28,8 @@ const (
 	// sessionNamespace namespaces the session-id HMAC message so the rebuild
 	// key cannot be reused against other HMAC schemes sharing it.
 	sessionNamespace = "rebuild-session:" // #nosec G101 -- HMAC input namespace, not a credential.
+	// fixedSessionNamespace keeps fixed and relayed upstream cache entries separate.
+	fixedSessionNamespace = "rebuild-fixed-session:"
 	// sessionIDBytes is the advertised session-id length in bytes (128-bit
 	// space), rendering as 22 base64url characters.
 	sessionIDBytes = 16
@@ -95,7 +97,17 @@ func Open(key []byte, token string) (up.Spec, error) {
 // so the provider sees a device identity that reveals nothing about the
 // upstream subscription URL.
 func SessionID(key []byte, token string) string {
+	return sessionID(key, sessionNamespace, token)
+}
+
+// FixedSessionID derives a stable session ID for the fixed identity, separate
+// from the relay session even when both links carry the same token.
+func FixedSessionID(key []byte, token string) string {
+	return sessionID(key, fixedSessionNamespace, token)
+}
+
+func sessionID(key []byte, namespace, token string) string {
 	mac := hmac.New(sha256.New, key)
-	mac.Write([]byte(sessionNamespace + token))
+	mac.Write([]byte(namespace + token))
 	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil)[:sessionIDBytes])
 }

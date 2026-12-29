@@ -136,6 +136,8 @@ var relayHeaderNames = []string{
 	"X-Ver-Os",
 	"X-Ver",
 	"X-Device-Model",
+	"X-Device-Os",
+	"X-Device-Locale",
 	"Device",
 	"Device-Model",
 }

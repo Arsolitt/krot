@@ -1,6 +1,8 @@
 package rebuild
 
 import (
+	"crypto/hmac"
+	"crypto/sha256"
 	"encoding/base64"
 	"slices"
 	"strings"
@@ -172,5 +174,28 @@ func TestSessionID(t *testing.T) {
 	}
 	if len(ids) != 3 {
 		t.Fatalf("session ids collide across tokens or keys: %v", ids)
+	}
+}
+
+func TestFixedSessionID(t *testing.T) {
+	const truncatedBytes = 16
+
+	for _, token := range []string{"rbr_test-token", "rbr_second-token"} {
+		t.Run(token, func(t *testing.T) {
+			mac := hmac.New(sha256.New, testKey)
+			mac.Write([]byte("rebuild-fixed-session:"))
+			mac.Write([]byte(token))
+			want := base64.RawURLEncoding.EncodeToString(mac.Sum(nil)[:truncatedBytes])
+			got := FixedSessionID(testKey, token)
+			if got != want || len(got) != sessionIDChars {
+				t.Fatalf("FixedSessionID() = %q, want %q (%d chars)", got, want, sessionIDChars)
+			}
+			if again := FixedSessionID(testKey, token); again != got {
+				t.Fatalf("FixedSessionID() not deterministic: %q then %q", got, again)
+			}
+			if got == SessionID(testKey, token) {
+				t.Fatal("fixed and relay links share a session ID")
+			}
+		})
 	}
 }

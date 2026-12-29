@@ -219,7 +219,7 @@ func TestRebuildCreateRejectsInvalidInput(t *testing.T) {
 }
 
 // TestRebuildCreateSuccess pins the happy path: the builder receives the
-// form values and the response carries the /rbr/ link with a copy button.
+// form values and the response carries a copy button for each available link.
 func TestRebuildCreateSuccess(t *testing.T) {
 	plainURL := "https://provider.example/sub"
 	maxURL := "https://provider.example/" + strings.Repeat("a", maxRebuildURLLen-len("https://provider.example/"))
@@ -228,6 +228,7 @@ func TestRebuildCreateSuccess(t *testing.T) {
 		wantArgs [4]string
 		name     string
 		htmx     bool
+		fixed    bool
 	}{
 		{
 			name: "all fields fragment",
@@ -238,7 +239,14 @@ func TestRebuildCreateSuccess(t *testing.T) {
 				"secret":       {"s3cret"},
 			},
 			htmx:     true,
+			fixed:    true,
 			wantArgs: [4]string{"https://provider.example/sub?s=1", "proxy-out", "full", "s3cret"},
+		},
+		{
+			name:     "full page with fixed identity",
+			form:     url.Values{"upstream_url": {plainURL}},
+			fixed:    true,
+			wantArgs: [4]string{plainURL, "", "", ""},
 		},
 		{
 			name:     "full page with defaults",
@@ -260,6 +268,7 @@ func TestRebuildCreateSuccess(t *testing.T) {
 					return "rbr_TESTTOKEN", nil
 				},
 			)
+			deps.RebuildFixedAvailable = tc.fixed
 			rec := httptest.NewRecorder()
 
 			deps.RebuildCreateHandler(rec, rebuildForm(t, tc.form, tc.htmx))
@@ -272,11 +281,20 @@ func TestRebuildCreateSuccess(t *testing.T) {
 			}
 			wantLink := deps.BaseURL + "/rbr/rbr_TESTTOKEN"
 			body := rec.Body.String()
-			if !strings.Contains(body, wantLink) {
-				t.Errorf("body does not contain the link %q:\n%s", wantLink, body)
+			checkLink := func(id, link string) {
+				t.Helper()
+				if !strings.Contains(body, `<code id="`+id+`-link">`+link+`</code>`) {
+					t.Errorf("body does not display the link %q:\n%s", link, body)
+				}
+				if !strings.Contains(body, `<button id="`+id+`-copy" data-url="`+link+`"`) {
+					t.Errorf("copy button does not carry the link %q:\n%s", link, body)
+				}
 			}
-			if !strings.Contains(body, `data-url="`+wantLink+`"`) {
-				t.Errorf("body does not carry the link on the copy button:\n%s", body)
+			checkLink("rebuild", wantLink)
+			if tc.fixed {
+				checkLink("rebuild-fixed", deps.BaseURL+"/rbr-fixed/rbr_TESTTOKEN")
+			} else if strings.Contains(body, "/rbr-fixed/") {
+				t.Errorf("fixed link rendered when disabled:\n%s", body)
 			}
 			hasDoctype := strings.Contains(strings.ToLower(body), "<!doctype")
 			if hasDoctype == tc.htmx {

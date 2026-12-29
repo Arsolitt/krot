@@ -152,11 +152,12 @@ type RebuildData struct {
 	SecretSet bool
 }
 
-// RebuildResultData is the re-builder outcome; exactly one of Link or Error
-// is set.
+// RebuildResultData carries either Link and an optional FixedLink on
+// success, or Error alone on failure.
 type RebuildResultData struct {
-	Link  string
-	Error string
+	Link      string
+	FixedLink string
+	Error     string
 }
 
 // rebuildIdentityLine is the note shown to a signed-in visitor of the
@@ -226,8 +227,7 @@ templ rebuildBody(d RebuildData) {
 	</script>
 }
 
-// rebuildResult is the re-builder outcome fragment: the sealed link with a
-// copy button, or the error message.
+// rebuildResult renders the available links with copy buttons or the error message.
 templ rebuildResult(d RebuildResultData) {
 	if d.Error != "" {
 		<p class="err">{ d.Error }</p>
@@ -238,12 +238,19 @@ templ rebuildResult(d RebuildResultData) {
 				<code id="rebuild-link">{ d.Link }</code>
 				<button id="rebuild-copy" data-url={ d.Link }>Copy</button>
 			</div>
+			if d.FixedLink != "" {
+				<p>Alternative link — the provider sees a fixed device identity instead of yours:</p>
+				<div class="suburl">
+					<code id="rebuild-fixed-link">{ d.FixedLink }</code>
+					<button id="rebuild-fixed-copy" data-url={ d.FixedLink }>Copy</button>
+				</div>
+			}
 		</div>
 		<script>
-			document
-				.getElementById("rebuild-copy")
-				?.addEventListener("click", async (ev) => {
-					const btn = ev.currentTarget;
+			for (const btn of document.querySelectorAll(
+				"#rebuild-result button[data-url]",
+			)) {
+				btn.addEventListener("click", async () => {
 					try {
 						await navigator.clipboard.writeText(btn.dataset.url);
 						btn.textContent = "Copied";
@@ -254,6 +261,7 @@ templ rebuildResult(d RebuildResultData) {
 						btn.textContent = "Copy failed";
 					}
 				});
+			}
 		</script>
 	}
 }

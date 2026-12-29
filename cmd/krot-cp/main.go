@@ -74,6 +74,12 @@ const (
 	rebuildKeyNamespace = "krot-rebuild:"
 	// rebuildKeyEnv is the optional dedicated rebuild key variable.
 	rebuildKeyEnv = "KROT_REBUILD_KEY"
+
+	rebuildFixedHWIDEnv        = "KROT_REBUILD_FIXED_HWID"
+	rebuildFixedDeviceOSEnv    = "KROT_REBUILD_FIXED_DEVICE_OS"
+	rebuildFixedOSVersionEnv   = "KROT_REBUILD_FIXED_OS_VERSION"
+	rebuildFixedDeviceModelEnv = "KROT_REBUILD_FIXED_DEVICE_MODEL"
+	rebuildFixedUserAgentEnv   = "KROT_REBUILD_FIXED_USER_AGENT"
 )
 
 // config is the environment-derived configuration. Non-secret knobs come
@@ -101,6 +107,7 @@ type config struct {
 	ZitadelAdminRole    string
 	IDP                 string
 	RebuildSecret       string
+	RebuildFixed        rebuild.FixedIdentity
 	CookieKey           []byte
 	TokenKey            []byte
 	RebuildKey          []byte
@@ -207,6 +214,9 @@ func loadConfig() (config, error) {
 		return config{}, err
 	}
 	if cfg.RebuildKey, err = decodeRebuildKey(cfg.TokenKey); err != nil {
+		return config{}, err
+	}
+	if cfg.RebuildFixed, err = loadRebuildFixedIdentity(); err != nil {
 		return config{}, err
 	}
 	if cfg.CookieKey, err = decodeKey("KROT_COOKIE_KEY"); err != nil {
@@ -460,13 +470,14 @@ func newMux(
 			default:
 			}
 		},
-		RebuildCreate:      buildRebuild(cfg.RebuildKey, cfg.RebuildSecret),
-		BaseURL:            cfg.BaseURL,
-		Logger:             logger,
-		RoutingURI:         routingURI,
-		RoutingProfileJSON: routingProfile,
-		ProfileTitle:       cfg.ProfileTitle,
-		RebuildSecretSet:   cfg.RebuildSecret != "",
+		RebuildCreate:         buildRebuild(cfg.RebuildKey, cfg.RebuildSecret),
+		BaseURL:               cfg.BaseURL,
+		Logger:                logger,
+		RoutingURI:            routingURI,
+		RoutingProfileJSON:    routingProfile,
+		ProfileTitle:          cfg.ProfileTitle,
+		RebuildSecretSet:      cfg.RebuildSecret != "",
+		RebuildFixedAvailable: cfg.RebuildFixed.Configured(),
 	}
 
 	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
@@ -529,21 +540,26 @@ func newMux(
 		_, _ = w.Write([]byte("ready\n"))
 	})
 
-	staticFS, err := fs.Sub(web.Static(), "static")
-	if err != nil {
-		logger.Error("static assets unavailable", "error", err)
-	} else {
-		mux.Handle("GET /static/", http.StripPrefix("/static/", http.FileServerFS(staticFS)))
-	}
+	registerStatic(mux, logger)
 
 	return mux
 }
 
+// registerStatic mounts the embedded static assets on the control-plane
+// mux; an unavailable asset tree is logged and leaves the route unmounted.
+func registerStatic(mux *http.ServeMux, logger *slog.Logger) {
+	staticFS, err := fs.Sub(web.Static(), "static")
+	if err != nil {
+		logger.Error("static assets unavailable", "error", err)
+		return
+	}
+	mux.Handle("GET /static/", http.StripPrefix("/static/", http.FileServerFS(staticFS)))
+}
+
 // registerRebuild mounts the public subscription re-builder: the /rebuild
-// form seals a provider URL into a capability token, and /rbr serves the
-// rebuilt subscription with the krot routing profile enforced. The form is
-// gated by KROT_REBUILD_SECRET when one is configured; the sealed token is
-// the only credential /rbr accepts, exactly as /sub treats its own token.
+// form seals a provider URL into a capability token, optionally gated by
+// KROT_REBUILD_SECRET. Both /rbr and the optional /rbr-fixed accept that
+// token and share one fetcher and concurrency limit.
 func registerRebuild(
 	mux *http.ServeMux,
 	cfg config,
@@ -554,9 +570,47 @@ func registerRebuild(
 ) {
 	mux.HandleFunc("GET /rebuild", pages.RebuildPage)
 	mux.HandleFunc("POST /rebuild", pages.RebuildCreateHandler)
-	mux.Handle("GET /rbr/{token}", subs.RebuildHandler(
-		cfg.RebuildKey, upstream.NewFetcher(nil, logger), routingProfile, logger,
-	))
+	rebuildHandler := subs.RebuildHandler(
+		cfg.RebuildKey, upstream.NewFetcher(nil, logger), routingProfile, cfg.RebuildFixed, logger,
+	)
+	mux.Handle("GET /rbr/{token}", rebuildHandler)
+	mux.Handle("GET /rbr-fixed/{token}", rebuildHandler)
+}
+
+// loadRebuildFixedIdentity disables /rbr-fixed only when every setting is
+// empty. A partial identity is a startup error, even with just a User-Agent.
+func loadRebuildFixedIdentity() (rebuild.FixedIdentity, error) {
+	id := rebuild.FixedIdentity{
+		HWID:        os.Getenv(rebuildFixedHWIDEnv),
+		DeviceOS:    os.Getenv(rebuildFixedDeviceOSEnv),
+		OSVersion:   os.Getenv(rebuildFixedOSVersionEnv),
+		DeviceModel: os.Getenv(rebuildFixedDeviceModelEnv),
+		UserAgent:   os.Getenv(rebuildFixedUserAgentEnv),
+	}
+	if id == (rebuild.FixedIdentity{}) {
+		return id, nil
+	}
+
+	var missing []string
+	if id.HWID == "" {
+		missing = append(missing, rebuildFixedHWIDEnv)
+	}
+	if id.DeviceOS == "" {
+		missing = append(missing, rebuildFixedDeviceOSEnv)
+	}
+	if id.OSVersion == "" {
+		missing = append(missing, rebuildFixedOSVersionEnv)
+	}
+	if id.DeviceModel == "" {
+		missing = append(missing, rebuildFixedDeviceModelEnv)
+	}
+	if len(missing) > 0 {
+		return rebuild.FixedIdentity{}, fmt.Errorf("missing required env vars: %s", strings.Join(missing, ", "))
+	}
+	if err := id.Validate(); err != nil {
+		return rebuild.FixedIdentity{}, fmt.Errorf("rebuild configuration: %w", err)
+	}
+	return id, nil
 }
 
 // envString reads an environment variable with a default.

@@ -68,10 +68,19 @@ func (f *recordingFetcher) Fetch(_ context.Context, req upstream.Request) (upstr
 	}, nil
 }
 
-// rebuildSmoke assembles the control-plane side of the feature exactly as
-// main does: the real web handlers over Deps with the buildRebuild closure,
-// the real sub.RebuildHandler, and the real routing profile.
+// rebuildSmoke serves only the default client identity relay.
 func rebuildSmoke(t *testing.T, fetcher upstream.Fetcher) (http.Handler, string) {
+	t.Helper()
+	return rebuildSmokeWithFixed(t, fetcher, rebuild.FixedIdentity{})
+}
+
+// rebuildSmokeWithFixed assembles the real web handlers, buildRebuild closure,
+// subscription handler and routing profile with an optional fixed identity.
+func rebuildSmokeWithFixed(
+	t *testing.T,
+	fetcher upstream.Fetcher,
+	fixed rebuild.FixedIdentity,
+) (http.Handler, string) {
 	t.Helper()
 
 	key := []byte("0123456789abcdef0123456789abcdef")
@@ -90,19 +99,22 @@ func rebuildSmoke(t *testing.T, fetcher upstream.Fetcher) (http.Handler, string)
 	}, fakeUsers{}, fakeAuthz{}, logger)
 
 	pages := &web.Deps{
-		BaseURL:            baseURL,
-		ProfileTitle:       "Krot VPN",
-		RoutingProfileJSON: profileJSON,
-		RebuildCreate:      buildRebuild(key, secret),
-		RebuildSecretSet:   true,
-		Logger:             logger,
+		BaseURL:               baseURL,
+		ProfileTitle:          "Krot VPN",
+		RoutingProfileJSON:    profileJSON,
+		RebuildCreate:         buildRebuild(key, secret),
+		RebuildSecretSet:      true,
+		RebuildFixedAvailable: fixed.Configured(),
+		Logger:                logger,
 	}
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /routing.json", pages.RoutingProfile)
 	mux.HandleFunc("GET /rebuild", pages.RebuildPage)
 	mux.HandleFunc("POST /rebuild", pages.RebuildCreateHandler)
-	mux.Handle("GET /rbr/{token}", subs.RebuildHandler(key, fetcher, profileJSON, logger))
+	rebuildHandler := subs.RebuildHandler(key, fetcher, profileJSON, fixed, logger)
+	mux.Handle("GET /rbr/{token}", rebuildHandler)
+	mux.Handle("GET /rbr-fixed/{token}", rebuildHandler)
 	return mux, secret
 }
 
@@ -274,6 +286,132 @@ func TestRebuildSmokeEndToEnd(t *testing.T) {
 	}
 	if got := getRec.Header().Get("X-Content-Type-Options"); got != "nosniff" {
 		t.Errorf("X-Content-Type-Options = %q, want nosniff", got)
+	}
+}
+
+// TestRebuildSmokeFixedLink checks that the two links for one token select
+// distinct upstream sessions and only the relay passes client headers.
+func TestRebuildSmokeFixedLink(t *testing.T) {
+	fixed := rebuild.FixedIdentity{
+		UserAgent: "Fixed/1.0", HWID: "fixed-hwid", DeviceOS: "Android", OSVersion: "16", DeviceModel: "fixed-model",
+	}
+	fetcher := &recordingFetcher{body: providerJSON()}
+	mux, secret := rebuildSmokeWithFixed(t, fetcher, fixed)
+	form := url.Values{
+		"upstream_url": {"https://provider.example.test/sub"},
+		"proxy_tag":    {"proxy"},
+		"ads_mode":     {"light"},
+		"secret":       {secret},
+	}
+	post := httptest.NewRequest(http.MethodPost, "/rebuild", strings.NewReader(form.Encode()))
+	post.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, post)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /rebuild = %d, want 200", rec.Code)
+	}
+
+	body := rec.Body.String()
+	path := func(prefix string) string {
+		t.Helper()
+		link := regexp.MustCompile(`https://vpn\.example\.test/` + prefix + `/rbr_[A-Za-z0-9_-]+`).FindString(body)
+		if link == "" {
+			t.Fatalf("missing /%s link", prefix)
+		}
+		return strings.TrimPrefix(link, "https://vpn.example.test")
+	}
+	relayPath, fixedPath := path("rbr"), path("rbr-fixed")
+	if strings.TrimPrefix(relayPath, "/rbr/") != strings.TrimPrefix(fixedPath, "/rbr-fixed/") {
+		t.Fatal("relay and fixed links carry different tokens")
+	}
+
+	client := http.Header{
+		"User-Agent":      {"Client/1.0"},
+		"X-Hwid":          {"client-hwid"},
+		"X-Device-Os":     {"iOS"},
+		"X-Ver-Os":        {"99"},
+		"X-Device-Model":  {"client-model"},
+		"X-Device-Locale": {"en-US"},
+	}
+	get := func(target string, want http.Header) string {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, target, nil)
+		req.Header = client.Clone()
+		res := httptest.NewRecorder()
+		mux.ServeHTTP(res, req)
+		if res.Code != http.StatusOK {
+			t.Fatalf("GET %s = %d, want 200", target, res.Code)
+		}
+		got := fetcher.req.Header
+		if len(got) != len(want) {
+			t.Errorf("upstream headers = %v, want %v", got, want)
+		}
+		for name, values := range want {
+			if !slices.Equal(got[name], values) {
+				t.Errorf("upstream %s = %v, want %v", name, got[name], values)
+			}
+		}
+		return fetcher.req.SessionID
+	}
+	relaySession := get(relayPath, client)
+	fixedSession := get(fixedPath, http.Header{
+		"User-Agent":     {fixed.UserAgent},
+		"X-Hwid":         {fixed.HWID},
+		"X-Device-Os":    {fixed.DeviceOS},
+		"X-Ver-Os":       {fixed.OSVersion},
+		"X-Device-Model": {fixed.DeviceModel},
+	})
+	if relaySession == "" || fixedSession == "" || relaySession == fixedSession {
+		t.Fatal("expected distinct, non-empty relay and fixed sessions")
+	}
+}
+
+// TestRebuildSmokeFixedIdentityConfig checks that a fixed identity is optional
+// but cannot be enabled with missing fields or unsafe HTTP header values.
+func TestRebuildSmokeFixedIdentityConfig(t *testing.T) {
+	required := []string{
+		rebuildFixedHWIDEnv, rebuildFixedDeviceOSEnv, rebuildFixedOSVersionEnv, rebuildFixedDeviceModelEnv,
+	}
+	for _, name := range required {
+		t.Setenv(name, "")
+	}
+	t.Setenv(rebuildFixedUserAgentEnv, "")
+	if id, err := loadRebuildFixedIdentity(); err != nil || id.Configured() || id != (rebuild.FixedIdentity{}) {
+		t.Fatalf("empty configuration = %+v, %v; want disabled", id, err)
+	}
+
+	t.Setenv(rebuildFixedUserAgentEnv, "Fixed/1.0")
+	_, err := loadRebuildFixedIdentity()
+	for _, name := range required {
+		if err == nil || !strings.Contains(err.Error(), name) {
+			t.Errorf("User-Agent alone: error = %v, want missing %s", err, name)
+		}
+	}
+
+	t.Setenv(rebuildFixedHWIDEnv, "fixed-hwid")
+	t.Setenv(rebuildFixedDeviceOSEnv, "Android")
+	t.Setenv(rebuildFixedOSVersionEnv, "16")
+	if _, err := loadRebuildFixedIdentity(); err == nil || !strings.Contains(err.Error(), rebuildFixedDeviceModelEnv) {
+		t.Fatalf("missing model: error = %v, want missing %s", err, rebuildFixedDeviceModelEnv)
+	}
+
+	t.Setenv(rebuildFixedDeviceModelEnv, "fixed-model")
+	want := rebuild.FixedIdentity{
+		UserAgent: "Fixed/1.0", HWID: "fixed-hwid", DeviceOS: "Android", OSVersion: "16", DeviceModel: "fixed-model",
+	}
+	if id, err := loadRebuildFixedIdentity(); err != nil || !id.Configured() || id != want {
+		t.Fatalf("configured identity = %+v, %v; want %+v", id, err, want)
+	}
+	t.Setenv(rebuildFixedUserAgentEnv, "")
+	want.UserAgent = ""
+	if id, err := loadRebuildFixedIdentity(); err != nil || id != want {
+		t.Fatalf("without User-Agent = %+v, %v; want %+v", id, err, want)
+	}
+	for _, invalid := range []string{"bad\nmodel", "mødel"} {
+		t.Setenv(rebuildFixedDeviceModelEnv, invalid)
+		if _, err := loadRebuildFixedIdentity(); err == nil {
+			t.Errorf("accepted invalid model %q", invalid)
+		}
 	}
 }
 

@@ -13,6 +13,14 @@ tag of the version; its heading date is the day the section was opened.
 
 Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.7.0] - 2026-12-29
+
+### Added
+
+- `POST /rebuild` now shows both links when `KROT_REBUILD_FIXED_*` defines a fixed Happ identity.
+  `/rbr-fixed/{token}` sends those headers to the provider instead of the client's, using the same token as `/rbr`.
+- `/rbr/{token}` now also forwards the client's `X-Device-OS` and `X-Device-Locale` headers.
+
 ## [0.6.2] - 2026-12-27
 
 ### Changed

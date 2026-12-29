@@ -307,15 +307,18 @@ func TestFetchRejectsUnresolvableHost(t *testing.T) {
 
 func TestFetchRelaysIdentificationHeaders(t *testing.T) {
 	relayed := map[string]string{
-		"User-Agent": "Happ/1.2.3",
-		"Hwid":       "device-id",
-		"X-Ver-Os":   "14",
-		"Device":     "pixel-7",
+		"User-Agent":      "Happ/1.2.3",
+		"Hwid":            "device-id",
+		"X-Ver-Os":        "14",
+		"X-Device-Os":     "Android",
+		"X-Device-Locale": "ru",
+		"Device":          "pixel-7",
 	}
 	dropped := map[string]string{
 		"Authorization":   "Bearer provider-secret",
 		"Cookie":          "session=1",
 		"X-Forwarded-For": "203.0.113.7",
+		"X-Device-Other":  "unknown",
 		"Referer":         "https://krot.example/admin",
 	}
 	header := http.Header{}

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -64,7 +65,7 @@ func TestRebuildHandlerServesRewrittenLinkList(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/rbr/"+token, nil)
 	req.Header.Set("User-Agent", "Happ/1.0")
 	req.Header.Set("X-Hwid", "hwid-abc")
-	server.RebuildHandler(tokenKey32, f, profileJSON, nil).ServeHTTP(rec, req)
+	server.RebuildHandler(tokenKey32, f, profileJSON, rebuild.FixedIdentity{}, nil).ServeHTTP(rec, req)
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, body %s", rec.Code, rec.Body.String())
@@ -111,6 +112,104 @@ func TestRebuildHandlerServesRewrittenLinkList(t *testing.T) {
 	}
 }
 
+func fixedTestIdentity() rebuild.FixedIdentity {
+	return rebuild.FixedIdentity{
+		UserAgent:   "Happ/4.13.0/Android/15",
+		HWID:        "fixed-device",
+		DeviceOS:    "Android",
+		OSVersion:   "15",
+		DeviceModel: "Pixel 9",
+	}
+}
+
+func TestRebuildHandlerFixedIdentity(t *testing.T) {
+	server, token := rebuildEnv(t, upstream.Spec{UpstreamURL: "https://provider.example/sub/opaque"})
+	f := &fakeFetcher{result: upstream.Result{Status: http.StatusOK, Body: []byte(plainLinkList)}}
+	fixed := fixedTestIdentity()
+	handler := server.RebuildHandler(tokenKey32, f, []byte(`{"name":"krot"}`), fixed, nil)
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/rbr-fixed/"+token, nil)
+	req.Header = http.Header{
+		"User-Agent":      {"Happ/1.0"},
+		"X-Hwid":          {"client-device"},
+		"X-Device-Model":  {"iPhone"},
+		"X-Ver-Os":        {"18"},
+		"X-Device-Os":     {"iOS"},
+		"X-Device-Locale": {"en-US"},
+	}
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, body %s", rec.Code, rec.Body.String())
+	}
+	want := http.Header{
+		"User-Agent":     {fixed.UserAgent},
+		"X-Hwid":         {fixed.HWID},
+		"X-Device-Model": {fixed.DeviceModel},
+		"X-Ver-Os":       {fixed.OSVersion},
+		"X-Device-Os":    {fixed.DeviceOS},
+	}
+	if !reflect.DeepEqual(f.req.Header, want) {
+		t.Errorf("fixed headers = %v, want %v", f.req.Header, want)
+	}
+}
+
+func TestRebuildHandlerFixedDefaultUserAgent(t *testing.T) {
+	server, token := rebuildEnv(t, upstream.Spec{UpstreamURL: "https://provider.example/sub/opaque"})
+	f := &fakeFetcher{result: upstream.Result{Status: http.StatusOK, Body: []byte(plainLinkList)}}
+	fixed := fixedTestIdentity()
+	fixed.UserAgent = ""
+	rec := httptest.NewRecorder()
+	server.RebuildHandler(tokenKey32, f, []byte(`{"name":"krot"}`), fixed, nil).
+		ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/rbr-fixed/"+token, nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, body %s", rec.Code, rec.Body.String())
+	}
+	ua := f.req.Header.Get("User-Agent")
+	if !strings.HasPrefix(ua, "Happ/4.13.0/") || !strings.Contains(ua, "/Android/") {
+		t.Errorf("default User-Agent = %q, want Happ 4.13.0 on Android", ua)
+	}
+}
+
+func TestRebuildHandlerSeparatesRelayAndFixedSessions(t *testing.T) {
+	server, token := rebuildEnv(t, upstream.Spec{UpstreamURL: "https://provider.example/sub/opaque"})
+	f := &fakeFetcher{result: upstream.Result{Status: http.StatusOK, Body: []byte(plainLinkList)}}
+	handler := server.RebuildHandler(tokenKey32, f, []byte(`{"name":"krot"}`), fixedTestIdentity(), nil)
+	session := func(path string) string {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, path+token, nil)
+		req.Header.Set("X-Hwid", "client-device")
+		handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK || f.req.SessionID == "" {
+			t.Fatalf("%s: status = %d, want 200 and a nonempty upstream session", path, rec.Code)
+		}
+		return f.req.SessionID
+	}
+	relay := session("/rbr/")
+	if f.req.Header.Get("X-Hwid") != "client-device" {
+		t.Error("configured fixed identity displaced the relay client's device")
+	}
+	if relay == session("/rbr-fixed/") {
+		t.Error("relay and fixed requests share an upstream cache session")
+	}
+}
+
+func TestRebuildHandlerFixedDisabled(t *testing.T) {
+	server, token := rebuildEnv(t, upstream.Spec{UpstreamURL: "https://provider.example/sub/opaque"})
+	f := &fakeFetcher{result: upstream.Result{Status: http.StatusOK, Body: []byte(plainLinkList)}}
+	handler := server.RebuildHandler(tokenKey32, f, []byte(`{"name":"krot"}`), rebuild.FixedIdentity{}, nil)
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/rbr-fixed/"+token, nil))
+	if rec.Code != http.StatusNotFound || f.req.URL != "" {
+		t.Fatalf("disabled fixed route: status = %d, want 404 without an upstream fetch", rec.Code)
+	}
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/rbr/"+token, nil))
+	if rec.Code != http.StatusOK || f.req.URL == "" {
+		t.Fatalf("relay route: status = %d, want 200 with an upstream fetch", rec.Code)
+	}
+}
+
 // TestRebuildHandlerClassifiesContentType pins the XSS fix at the served
 // response: the payload classification decides the content type even when the
 // provider advertises text/html, and nosniff keeps a browser from re-sniffing
@@ -139,7 +238,7 @@ func TestRebuildHandlerClassifiesContentType(t *testing.T) {
 			server, token := rebuildEnv(t, spec)
 			rec := httptest.NewRecorder()
 
-			server.RebuildHandler(tokenKey32, f, []byte(`{"name":"krot"}`), nil).
+			server.RebuildHandler(tokenKey32, f, []byte(`{"name":"krot"}`), rebuild.FixedIdentity{}, nil).
 				ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/rbr/"+token, nil))
 
 			if rec.Code != http.StatusOK {
@@ -161,20 +260,17 @@ func TestRebuildHandlerClassifiesContentType(t *testing.T) {
 // handler recovers once the slots free up.
 func TestRebuildHandlerBoundsConcurrentRewrites(t *testing.T) {
 	release := make(chan struct{})
-	blocking := &blockingFetcher{release: release}
+	held := make(chan struct{}, rebuildMaxConcurrent)
+	blocking := &blockingFetcher{release: release, held: held}
 	server, token := rebuildEnv(t, upstream.Spec{UpstreamURL: "https://provider.example/sub/opaque"})
-	handler := server.RebuildHandler(tokenKey32, blocking, []byte(`{"name":"krot"}`), nil)
+	handler := server.RebuildHandler(tokenKey32, blocking, []byte(`{"name":"krot"}`), fixedTestIdentity(), nil)
 
 	// Hold every slot with requests parked inside the rewrite.
-	end := make(chan struct{})
-	held := make(chan struct{}, rebuildMaxConcurrent)
 	var wg sync.WaitGroup
 	for range rebuildMaxConcurrent {
 		wg.Go(func() {
 			rec := httptest.NewRecorder()
 			req := httptest.NewRequest(http.MethodGet, "/rbr/"+token, nil)
-			req = req.WithContext(waitCtx{Context: req.Context(), done: end})
-			held <- struct{}{}
 			handler.ServeHTTP(rec, req)
 		})
 	}
@@ -182,28 +278,27 @@ func TestRebuildHandlerBoundsConcurrentRewrites(t *testing.T) {
 		<-held
 	}
 
-	rec := httptest.NewRecorder()
-	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/rbr/"+token, nil))
-	if rec.Code != http.StatusServiceUnavailable {
-		t.Fatalf("saturated status = %d, want 503; body %s", rec.Code, rec.Body.String())
-	}
-	if got := rec.Header().Get("Retry-After"); got == "" {
-		t.Error("saturated response carries no Retry-After header")
+	for _, path := range []string{"/rbr/", "/rbr-fixed/"} {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, path+token, nil)
+		ctx, cancel := context.WithCancel(req.Context())
+		cancel() // A wrongly admitted fetch must not park behind the held slots.
+		handler.ServeHTTP(rec, req.WithContext(ctx))
+		if rec.Code != http.StatusServiceUnavailable {
+			t.Errorf("%s saturated status = %d, want 503", path, rec.Code)
+		}
+		if got := rec.Header().Get("Retry-After"); got == "" {
+			t.Errorf("%s saturated response carries no Retry-After header", path)
+		}
 	}
 
 	close(release)
-	close(end)
 	wg.Wait()
 
-	server2, token2 := rebuildEnv(t, upstream.Spec{UpstreamURL: "https://provider.example/sub/opaque"})
-	rec2 := httptest.NewRecorder()
-	server2.RebuildHandler(tokenKey32, &fakeFetcher{result: upstream.Result{
-		Status: http.StatusOK,
-		Body:   []byte(plainLinkList),
-	}}, []byte(`{"name":"krot"}`), nil).
-		ServeHTTP(rec2, httptest.NewRequest(http.MethodGet, "/rbr/"+token2, nil))
-	if rec2.Code != http.StatusOK {
-		t.Fatalf("post-saturation status = %d, want 200", rec2.Code)
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/rbr-fixed/"+token, nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("post-saturation status = %d, want 200", rec.Code)
 	}
 }
 
@@ -211,25 +306,17 @@ func TestRebuildHandlerBoundsConcurrentRewrites(t *testing.T) {
 // rewrite slot it was admitted for.
 type blockingFetcher struct {
 	release <-chan struct{}
+	held    chan<- struct{}
 }
 
 func (f *blockingFetcher) Fetch(ctx context.Context, _ upstream.Request) (upstream.Result, error) {
+	f.held <- struct{}{}
 	select {
 	case <-f.release:
 	case <-ctx.Done():
 	}
 	return upstream.Result{Status: http.StatusOK, Body: []byte(plainLinkList)}, nil
 }
-
-// waitCtx renders a request context in cancelable form so a held request can
-// be released deterministically.
-type waitCtx struct {
-	context.Context
-
-	done <-chan struct{}
-}
-
-func (c waitCtx) Done() <-chan struct{} { return c.done }
 
 // TestRebuildHandlerFallsBackToControlPlaneProfile pins that an upstream that
 // sends no profile title or content type still yields a named, sniffable
@@ -243,7 +330,7 @@ func TestRebuildHandlerFallsBackToControlPlaneProfile(t *testing.T) {
 	server, token := rebuildEnv(t, spec)
 
 	rec := httptest.NewRecorder()
-	server.RebuildHandler(tokenKey32, f, []byte(`{"name":"krot"}`), nil).
+	server.RebuildHandler(tokenKey32, f, []byte(`{"name":"krot"}`), rebuild.FixedIdentity{}, nil).
 		ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/rbr/"+token, nil))
 
 	if rec.Code != http.StatusOK {
@@ -269,7 +356,7 @@ func TestRebuildHandlerRejectsBadTokens(t *testing.T) {
 	}
 	f := &fakeFetcher{result: upstream.Result{Status: http.StatusOK, Body: []byte(plainLinkList)}}
 	server, _ := rebuildEnv(t, spec)
-	h := server.RebuildHandler(tokenKey32, f, []byte(`{"name":"krot"}`), nil)
+	h := server.RebuildHandler(tokenKey32, f, []byte(`{"name":"krot"}`), rebuild.FixedIdentity{}, nil)
 
 	cases := []struct {
 		name string
@@ -302,7 +389,7 @@ func TestRebuildHandlerFetcherError(t *testing.T) {
 	server, token := rebuildEnv(t, spec)
 
 	rec := httptest.NewRecorder()
-	server.RebuildHandler(tokenKey32, f, []byte(`{"name":"krot"}`), nil).
+	server.RebuildHandler(tokenKey32, f, []byte(`{"name":"krot"}`), rebuild.FixedIdentity{}, nil).
 		ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/rbr/"+token, nil))
 
 	if rec.Code != http.StatusBadGateway {

@@ -174,7 +174,18 @@ answers `503` until it succeeds.
 | `KROT_PROFILE_UPDATE_INTERVAL_HOURS` | `24` | no | `profile-update-interval` header value, in hours. |
 | `KROT_REBUILD_KEY` | derived from `KROT_TOKEN_KEY` | no | Unpadded base64 of exactly 32 bytes; key sealing the `/rbr` capability tokens of the subscription re-builder. Unset derives it as `SHA-256(KROT_TOKEN_KEY + "krot-rebuild:")`, so existing `/rbr` links survive upgrades; setting a dedicated key, or rotating the token key, revokes every issued link at once. |
 | `KROT_REBUILD_SECRET` | — (empty) | no | Access secret gating `POST /rebuild`, the only writer of new `/rbr` links. Empty leaves the form open to anyone who can reach it; the `/rbr` links themselves are never gated. |
+| `KROT_REBUILD_FIXED_HWID` | — (empty) | for `/rbr-fixed` | Device identifier sent as `X-HWID`. |
+| `KROT_REBUILD_FIXED_DEVICE_OS` | — (empty) | for `/rbr-fixed` | `X-Device-OS`, e.g. `Android`. |
+| `KROT_REBUILD_FIXED_OS_VERSION` | — (empty) | for `/rbr-fixed` | `X-Ver-OS`, e.g. `16`. |
+| `KROT_REBUILD_FIXED_DEVICE_MODEL` | — (empty) | for `/rbr-fixed` | `X-Device-Model`, e.g. `V2419A`. |
+| `KROT_REBUILD_FIXED_USER_AGENT` | — (empty) | no | Overrides the default Happ Android `User-Agent`. |
 | `KROT_LISTEN_ADDR` | `:8080` | no | HTTP listen address. |
+
+Set all four required `KROT_REBUILD_FIXED_*` values together to enable `/rbr-fixed/` links.
+Leave all five empty to disable them. Partial configurations, including a `User-Agent` alone, fail at startup.
+
+With no override, krot uses Happ 4.13.0's Android `User-Agent` format with the configured OS.
+The day digit is `6` on even UTC days of the month and `5` on odd days.
 
 An unknown `KROT_IDP` is rejected at startup, as is any missing variable the
 selected provider needs; the error lists every missing name at once.
@@ -364,15 +375,18 @@ it is also served unauthenticated:
 `/routing` matches only that exact path; it does not swallow `/routing.json`
 or `/routing/import`.
 
-## Subscription re-builder (`/rebuild` and `/rbr`)
+## Subscription re-builder (`/rebuild`, `/rbr` and `/rbr-fixed`)
 
 Happ passes JSON subscriptions straight to Xray without applying the routing profile's rules. The re-builder writes krot's DNS and routing rules into the JSON itself. For both JSON and link lists, the `routing` response header carries krot's `happ://routing/onadd/<base64>` profile so Happ can download the GeoSite and GeoIP files those rules need.
 
 | Route | Purpose |
 | --- | --- |
 | `GET /rebuild` | Form: paste a provider subscription URL, optionally name the proxy outbound tag, pick the block list. Gated by `KROT_REBUILD_SECRET` when one is set. |
-| `POST /rebuild` | Seals the form into a `/rbr` link and renders it. |
-| `GET /rbr/{token}` | Fetches the provider subscription the token embeds, rewrites it, and serves it with the Happ management headers. The token is a capability: no other auth. |
+| `POST /rebuild` | Shows the `/rbr` link and, when a fixed identity is configured, the `/rbr-fixed` link. |
+| `GET /rbr/{token}` | Fetches and rewrites the subscription using the requesting client's identification headers. |
+| `GET /rbr-fixed/{token}` | Uses the same sealed token but fetches with the Happ identity from the environment. |
+
+The sealed token alone authorizes either link. Both serve the rewritten subscription with Happ management headers.
 
 What the rewrite does depends on the provider payload, which is also how the
 same endpoint serves both halves of a provider's catalogue:
@@ -433,16 +447,20 @@ with several concrete tunnels, where the first one is not the intended proxy —
 re-generate the link with the `proxy_tag` field of the form naming the right
 tag.
 
-The fetch relays the identity headers a provider's device accounting reads —
-`User-Agent`, `HWID`/`X-Hwid`, `X-Ver-Os`, `X-Ver`, `X-Device-Model`,
-`Device`, `Device-Model` — from the requesting client upstream, and only
-those: cookies, credentials and control-plane headers stay behind. The
-provider URL never appears in a log line, an error or the rendered page: the
-sealed token is the only place it lives, and it is what the link carries.
+`/rbr` relays only these client identification headers to the provider:
+`User-Agent`, `HWID`, `X-HWID`, `X-Device-OS`, `X-Device-Locale`, `X-Ver-OS`, `X-Ver`, `X-Device-Model`,
+`Device` and `Device-Model`.
+
+`/rbr-fixed` ignores client headers and builds the provider identity from `KROT_REBUILD_FIXED_*`.
+It sends only `User-Agent`, `X-HWID`, `X-Device-OS`, `X-Ver-OS` and `X-Device-Model` for identification.
+The two links use separate upstream cache entries even for the same token.
+
+Neither link forwards client cookies, credentials or control-plane headers.
+The provider URL stays inside the sealed token and never appears in logs, errors or the rendered page.
 
 The fetch is shaped for provider uptime rather than freshness at any cost: a
-per-URL cache with a short TTL, `ETag` revalidation, one in-flight request per
-URL, and a stale copy served while the provider fails. The upstream URL is
+short cache TTL, `ETag` revalidation, one in-flight request per cache key,
+and a stale copy served while the provider fails. The upstream URL is
 vetted against SSRF: HTTPS only, the standard port only, every resolved
 address public (IPv4 and IPv6, including the transition ranges that embed
 IPv4), redirects re-vetted hop by hop, and a dial-time re-check so a
